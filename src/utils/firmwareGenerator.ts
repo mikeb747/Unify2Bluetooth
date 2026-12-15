@@ -24,6 +24,7 @@ const getEspPwrLevelMacro = (dbm: BridgeConfig['bleTxPowerDbm']): string => {
 
 export const generateFirmwareFiles = (config: BridgeConfig): GeneratedFirmwareFile[] => {
   const pwrMacro = getEspPwrLevelMacro(config.bleTxPowerDbm);
+  const isStandaloneS3 = config.topology === 's3_standalone_ble_test';
   const isNrf52 = config.topology === 'nrf52840_single_chip';
   const isNrf24 = config.topology === 'nrf24_rf_emulator';
   const isSoftHost = config.topology === 'edge_pads_soft_host';
@@ -433,9 +434,6 @@ target_sources(app PRIVATE
 
 #pragma once
 #include <Arduino.h>
-#include <BLEDevice.h>
-#include <BLEHIDDevice.h>
-#include <HIDTypes.h>
 
 #define REPORT_ID_KEYBOARD 0x01
 #define REPORT_ID_MOUSE    0x02
@@ -469,6 +467,248 @@ struct __attribute__((packed)) HidBridgePacket {
   uint8_t length;
 };
 `;
+
+  if (isStandaloneS3) {
+    const standaloneSketch = `/**
+ * esp32_s3_zero_standalone_ble_bridge.ino
+ * STANDALONE ESP32-S3-ZERO BLE 5.0 COMPOSITE HID BENCH-TEST & SERIAL RELAY
+ *
+ * Target Board : diybits / Waveshare ESP32-S3-Zero (ESP32-S3FH4R2 · Zero External Parts)
+ * Target Tablet: Xiaomi Pad 7 (HyperOS / Android BLE 5.0 Composite HID)
+ *
+ * IMPORTANT HARDWARE NOTE:
+ *  The ESP32-S3's internal 2.4 GHz radio only supports Wi-Fi and Bluetooth LE—it CANNOT
+ *  directly decode Logitech Unifying 2.4 GHz ESB radio frames on its own without either
+ *  an NRF24L01+ module or a Logitech Unifying USB receiver attached.
+ *
+ * WHAT THIS STANDALONE SKETCH DOES RIGHT OUT OF THE BOX (ZERO WIRING):
+ *  1. Verifies your ESP32-S3-Zero flashing, USB Serial Monitor, and GPIO 21 RGB LED.
+ *  2. Pairs directly with your Xiaomi Pad 7 as a Composite BLE HID Keyboard + Mouse + Media device.
+ *  3. Tap the onboard 'B' (BOOT / GPIO 0) button to send a live test cursor wiggle + Volume Up.
+ *  4. Type commands in Arduino Serial Monitor (115200 baud) to control your Xiaomi Pad 7:
+ *       - Type normal text + Enter -> types directly onto your Xiaomi Pad 7!
+ *       - "!volup" / "!voldn" / "!mute" / "!home" / "!back" -> sends Android Media keys
+ *       - "!move 40 -20" -> glides the Xiaomi Pad 7 mouse cursor by (+40, -20)
+ *       - "!click" -> sends a left mouse click
+ *  Once verified, wire your NRF24L01+ or Logitech USB Dongle and flash that mode!
+ */
+
+#include <Arduino.h>
+#if !defined(ESP32)
+#error "Wrong board selected! Install 'esp32 by Espressif Systems' (v3.x) in Boards Manager, then select Tools -> Board -> esp32 -> ESP32S3 Dev Module."
+#endif
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 4
+#error "esp32 Core v4.0+ removed BLEDevice.h! Open Boards Manager -> 'esp32 by Espressif Systems', pick the latest 3.x version (e.g. 3.3.x) from the dropdown, and click Install."
+#endif
+#include <BLEDevice.h>
+#include <BLEServer.h>
+#include <BLEUtils.h>
+#include <BLEHIDDevice.h>
+#include "esp_bt.h"
+#include "ble_composite_hid.h"
+
+#define BLE_DEVICE_NAME          "${config.bleDeviceName}"
+#define BLE_TX_POWER_LEVEL       ${pwrMacro}  // ${
+      config.bleTxPowerDbm >= 0 ? `+${config.bleTxPowerDbm}` : config.bleTxPowerDbm
+    } dBm
+#define ONBOARD_RGB_LED_GPIO     21
+#define ONBOARD_BOOT_BTN_GPIO    0
+#define ENABLE_RGB_DIAGNOSTICS   ${config.enableRgbStatusLed ? '1' : '0'}
+#define RGB_MAX_BRIGHTNESS       ${config.rgbBrightness}
+
+static BLEHIDDevice* hidDevice        = nullptr;
+static BLECharacteristic* inputKbd    = nullptr;
+static BLECharacteristic* inputMouse  = nullptr;
+static BLECharacteristic* inputMedia  = nullptr;
+static volatile bool bleConnected     = false;
+
+static inline void setStatusLed(uint8_t r, uint8_t g, uint8_t b) {
+#if ENABLE_RGB_DIAGNOSTICS
+  #if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
+  rgbLedWrite(ONBOARD_RGB_LED_GPIO, r, g, b);
+  #else
+  neopixelWrite(ONBOARD_RGB_LED_GPIO, r, g, b);
+  #endif
+#endif
+}
+
+class StandaloneBleCallbacks : public BLEServerCallbacks {
+  void onConnect(BLEServer* pServer) override {
+    bleConnected = true;
+    setStatusLed(0, RGB_MAX_BRIGHTNESS, 4); // Green = Connected to Xiaomi Pad 7
+    Serial.println("[BLE] Connected to Xiaomi Pad 7!");
+  }
+  void onDisconnect(BLEServer* pServer) override {
+    bleConnected = false;
+    setStatusLed(0, 8, RGB_MAX_BRIGHTNESS); // Blue = Advertising
+    Serial.println("[BLE] Disconnected — restarting advertising...");
+    BLEDevice::startAdvertising();
+  }
+};
+
+void sendMouseDelta(uint8_t buttons, int8_t dx, int8_t dy, int8_t wheel) {
+  if (!bleConnected || !inputMouse) return;
+  uint8_t rep[4] = { buttons, (uint8_t)dx, (uint8_t)dy, (uint8_t)wheel };
+  inputMouse->setValue(rep, sizeof(rep));
+  inputMouse->notify();
+}
+
+void sendConsumerKey(uint16_t usageId) {
+  if (!bleConnected || !inputMedia) return;
+  uint8_t press[2] = { (uint8_t)(usageId & 0xFF), (uint8_t)((usageId >> 8) & 0xFF) };
+  uint8_t rel[2]   = { 0x00, 0x00 };
+  inputMedia->setValue(press, 2);
+  inputMedia->notify();
+  delay(25);
+  inputMedia->setValue(rel, 2);
+  inputMedia->notify();
+}
+
+void sendAsciiChar(char c) {
+  if (!bleConnected || !inputKbd) return;
+  uint8_t mod = 0;
+  uint8_t key = 0;
+  if (c >= 'a' && c <= 'z')      { key = 0x04 + (c - 'a'); }
+  else if (c >= 'A' && c <= 'Z') { mod = 0x02; key = 0x04 + (c - 'A'); }
+  else if (c >= '1' && c <= '9') { key = 0x1E + (c - '1'); }
+  else if (c == '0')             { key = 0x27; }
+  else if (c == ' ')             { key = 0x2C; }
+  else if (c == '\\n')            { key = 0x28; }
+  else if (c == '.')             { key = 0x37; }
+  else return;
+
+  uint8_t down[8] = { mod, 0x00, key, 0, 0, 0, 0, 0 };
+  uint8_t up[8]   = { 0, 0, 0, 0, 0, 0, 0, 0 };
+  inputKbd->setValue(down, 8);
+  inputKbd->notify();
+  delay(12);
+  inputKbd->setValue(up, 8);
+  inputKbd->notify();
+  delay(12);
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(ONBOARD_BOOT_BTN_GPIO, INPUT_PULLUP);
+  setStatusLed(0, 8, RGB_MAX_BRIGHTNESS); // Blue = Advertising BLE
+
+  BLEDevice::init(BLE_DEVICE_NAME);
+  esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_DEFAULT, BLE_TX_POWER_LEVEL);
+  esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_ADV,     BLE_TX_POWER_LEVEL);
+  esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_SCAN,    BLE_TX_POWER_LEVEL);
+
+  BLEServer* pServer = BLEDevice::createServer();
+  pServer->setCallbacks(new StandaloneBleCallbacks());
+
+  hidDevice  = new BLEHIDDevice(pServer);
+  inputKbd   = hidDevice->inputReport(REPORT_ID_KEYBOARD);
+  inputMouse = hidDevice->inputReport(REPORT_ID_MOUSE);
+  inputMedia = hidDevice->inputReport(REPORT_ID_CONSUMER);
+
+  hidDevice->manufacturer()->setValue("ESP32-S3-Zero Standalone");
+  hidDevice->pnp(0x02, 0x046D, 0xB33D, 0x0110);
+  hidDevice->hidInfo(0x00, 0x01);
+
+  BLESecurity* pSecurity = new BLESecurity();
+  pSecurity->setAuthenticationMode(ESP_LE_AUTH_BOND);
+
+  hidDevice->reportMap((uint8_t*)COMPOSITE_HID_REPORT_MAP, sizeof(COMPOSITE_HID_REPORT_MAP));
+  hidDevice->startServices();
+
+  BLEAdvertising* pAdv = pServer->getAdvertising();
+  pAdv->setAppearance(HID_KEYBOARD);
+  pAdv->addServiceUUID(hidDevice->hidService()->getUUID());
+  pAdv->setScanResponse(true);
+  pAdv->start();
+
+  Serial.println("ESP32-S3-Zero Standalone BLE HID Ready! Pair '" BLE_DEVICE_NAME "' on Xiaomi Pad 7.");
+  Serial.println("Commands: type text, !volup, !voldn, !mute, !home, !back, !click, !move 40 -20");
+}
+
+void loop() {
+  // Tap onboard 'B' (GPIO 0) button to test cursor movement + Volume Up on Xiaomi Pad 7
+  static bool lastBtn = HIGH;
+  bool btn = digitalRead(ONBOARD_BOOT_BTN_GPIO);
+  if (lastBtn == HIGH && btn == LOW && bleConnected) {
+    setStatusLed(0, RGB_MAX_BRIGHTNESS, RGB_MAX_BRIGHTNESS);
+    sendMouseDelta(0, 35, 0, 0);
+    delay(40);
+    sendMouseDelta(0, -35, 0, 0);
+    sendConsumerKey(0x00E9); // Volume Up
+    setStatusLed(0, RGB_MAX_BRIGHTNESS, 4);
+    Serial.println("[TEST] Sent cursor wiggle + Volume Up to Xiaomi Pad 7.");
+  }
+  lastBtn = btn;
+
+  // USB-Serial -> BLE HID relay commands from PC Arduino Serial Monitor
+  if (Serial.available()) {
+    String line = Serial.readStringUntil('\\n');
+    line.trim();
+    if (line.equalsIgnoreCase("!volup"))      sendConsumerKey(0x00E9);
+    else if (line.equalsIgnoreCase("!voldn")) sendConsumerKey(0x00EA);
+    else if (line.equalsIgnoreCase("!mute"))  sendConsumerKey(0x00E2);
+    else if (line.equalsIgnoreCase("!home"))  sendConsumerKey(0x0223);
+    else if (line.equalsIgnoreCase("!back"))  sendConsumerKey(0x0224);
+    else if (line.equalsIgnoreCase("!click")) {
+      sendMouseDelta(1, 0, 0, 0);
+      delay(30);
+      sendMouseDelta(0, 0, 0, 0);
+    } else if (line.startsWith("!move ")) {
+      int sp = line.indexOf(' ', 6);
+      if (sp > 6) {
+        int dx = line.substring(6, sp).toInt();
+        int dy = line.substring(sp + 1).toInt();
+        sendMouseDelta(0, constrain(dx, -127, 127), constrain(dy, -127, 127), 0);
+      }
+    } else if (line.length() > 0) {
+      for (size_t i = 0; i < line.length(); i++) sendAsciiChar(line[i]);
+      sendAsciiChar('\\n');
+    }
+  }
+  delay(10);
+}
+`;
+
+    const platformioStandaloneIni = `; platformio.ini
+; Target: Bare ESP32-S3-Zero (ESP32-S3FH4R2) — Zero External Hardware BLE HID Test
+
+[env:esp32-s3-zero-standalone]
+platform = espressif32
+board = esp32-s3-devkitc-1
+framework = arduino
+monitor_speed = 115200
+board_upload.flash_size = 4MB
+board_build.partitions = default.csv
+board_build.arduino.memory_type = qio_qspi
+board_build.f_cpu = 240000000L
+
+build_flags =
+  -DARDUINO_USB_MODE=1
+  -DARDUINO_USB_CDC_ON_BOOT=1
+  -DBOARD_HAS_PSRAM
+`;
+
+    return [
+      {
+        filename: 'esp32_s3_zero_standalone_ble_bridge.ino',
+        title: 'Standalone BLE HID Test & Serial Relay (.ino)',
+        language: 'cpp',
+        content: standaloneSketch,
+      },
+      {
+        filename: 'ble_composite_hid.h',
+        title: 'Composite BLE HID Descriptor (.h)',
+        language: 'cpp',
+        content: compositeHeader,
+      },
+      {
+        filename: 'platformio.ini',
+        title: 'PlatformIO Config (ESP32-S3FH4R2)',
+        language: 'ini',
+        content: platformioStandaloneIni,
+      },
+    ];
+  }
 
   if (isNrf24) {
     const unifyingRfHeader = `/**
@@ -626,6 +866,12 @@ static inline bool decryptUnifyingKeyboardFrame(
  */
 
 #include <Arduino.h>
+#if !defined(ESP32)
+#error "Wrong board selected! Install 'esp32 by Espressif Systems' (v3.x) in Boards Manager, then select Tools -> Board -> esp32 -> ESP32S3 Dev Module."
+#endif
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 4
+#error "esp32 Core v4.0+ removed BLEDevice.h! Open Boards Manager -> 'esp32 by Espressif Systems', pick the latest 3.x version (e.g. 3.3.x) from the dropdown, and click Install."
+#endif
 #include <SPI.h>
 #include <RF24.h>
 #include <Preferences.h>
@@ -681,7 +927,11 @@ static UnifyingPairedDevice pairedDev = {};
 
 static inline void setStatusLed(uint8_t r, uint8_t g, uint8_t b) {
 #if ENABLE_RGB_DIAGNOSTICS
+  #if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
+  rgbLedWrite(ONBOARD_RGB_LED_GPIO, r, g, b);
+  #else
   neopixelWrite(ONBOARD_RGB_LED_GPIO, r, g, b);
+  #endif
 #endif
 }
 
@@ -1084,6 +1334,12 @@ lib_deps =
  */
 
 #include <Arduino.h>
+#if !defined(ESP32)
+#error "Wrong board selected! Install 'esp32 by Espressif Systems' (v3.x) in Boards Manager, then select Tools -> Board -> esp32 -> ESP32S3 Dev Module."
+#endif
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 4
+#error "esp32 Core v4.0+ removed BLEDevice.h! Open Boards Manager -> 'esp32 by Espressif Systems', pick the latest 3.x version (e.g. 3.3.x) from the dropdown, and click Install."
+#endif
 #include <BLEDevice.h>
 #include <BLEServer.h>
 #include <BLEUtils.h>
@@ -1114,7 +1370,11 @@ static volatile bool bleConnected       = false;
 
 static inline void setStatusLed(uint8_t r, uint8_t g, uint8_t b) {
 #if ENABLE_RGB_DIAGNOSTICS
+  #if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
+  rgbLedWrite(ONBOARD_RGB_LED_GPIO, r, g, b);
+  #else
   neopixelWrite(ONBOARD_RGB_LED_GPIO, r, g, b);
+  #endif
 #endif
 }
 

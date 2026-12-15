@@ -36,6 +36,7 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
 
   const isNrf52SingleChip = config.topology === 'nrf52840_single_chip';
   const isNrf24 = config.topology === 'nrf24_rf_emulator';
+  const isStandaloneS3 = config.topology === 's3_standalone_ble_test';
 
   const assignablePads = S3_ZERO_PADS.filter((p) => p.canAssignUsbData && p.gpio !== null);
   const leftPads = S3_ZERO_PADS.filter((p) => p.side === 'left').sort((a, b) => a.index - b.index);
@@ -110,6 +111,9 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
 
   const getPadFillColor = (pad: S3ZeroPad): string => {
     const isSelected = selectedPadId === pad.id;
+    if (isStandaloneS3) {
+      return isSelected ? '#38bdf8' : '#eab308';
+    }
     if (isNrf24) {
       const matchedNrf = NRF24_HEADER_PINS.find((p) => p.targetPadId(config) === pad.id);
       if (matchedNrf) return matchedNrf.hexColor;
@@ -155,6 +159,8 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
           <h2 className="text-2xl font-bold tracking-tight text-slate-100 mt-1">
             {isNrf52SingleChip
               ? 'Single-Chip SuperMini nRF52840 (No NRF24L01+ · No Dongle)'
+              : isStandaloneS3
+              ? 'Bare ESP32-S3-Zero Only (Zero-Wiring BLE 5.0 Test & Serial Relay)'
               : isNrf24
               ? 'ESP32-S3-Zero + DKJNA NRF24L01+ 2.4 GHz Wiring Studio'
               : 'ESP32-S3-Zero + Direct-Wired Logitech USB-A Dongle Studio'}
@@ -162,29 +168,31 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
           <p className="text-sm text-slate-400 mt-1 max-w-3xl">
             {isNrf52SingleChip
               ? 'Zero external radio modules and zero soldering required. The Nordic nRF52840 natively speaks both Logitech Unifying ESB and BLE 5.0 HID on one single chip via MPSL radio timeslots.'
+              : isStandaloneS3
+              ? 'Flash your bare ESP32-S3-Zero via USB-C right now with zero wires to verify BLE 5.0 Composite HID pairing with your Xiaomi Pad 7—then attach your NRF24L01+ or Logitech USB dongle to receive wireless K400 Plus input.'
               : isNrf24
               ? 'Wire your DKJNA 8-pin NRF24L01+ transceiver directly to the ESP32-S3-Zero hardware FSPI pads (GPIO 8–13) and 3V3 / GND rail—no Logitech USB dongle needed.'
               : "Plug your 5V USB-C power cable into the ESP32-S3-Zero's USB-C port and wire the 4 contacts of the Logitech USB Type-A Unifying Receiver directly to the board's pads."}
           </p>
         </div>
 
-        {/* 4-Way Architecture Model Switcher */}
+        {/* 5-Way Architecture Model Switcher */}
         <div className="inline-flex flex-wrap items-center p-1 bg-slate-900 border border-slate-800 rounded-lg gap-1">
           <button
             type="button"
             onClick={() =>
               onChangeConfig((prev) => ({
                 ...prev,
-                topology: 'nrf52840_single_chip',
+                topology: 's3_standalone_ble_test',
               }))
             }
             className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-              isNrf52SingleChip
+              isStandaloneS3
                 ? 'bg-cyan-500 text-slate-950 font-semibold'
                 : 'text-slate-300 hover:text-white'
             }`}
           >
-            Single-Chip nRF52840 (Zero Modules)
+            S3-Zero Only (BLE Test)
           </button>
           <button
             type="button"
@@ -234,10 +242,46 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
           >
             S3-Zero USB-C OTG
           </button>
+          <button
+            type="button"
+            onClick={() =>
+              onChangeConfig((prev) => ({
+                ...prev,
+                topology: 'nrf52840_single_chip',
+              }))
+            }
+            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              isNrf52SingleChip
+                ? 'bg-cyan-500 text-slate-950 font-semibold'
+                : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            Single-Chip nRF52840
+          </button>
         </div>
       </div>
 
       {/* Mode-Specific Hardware Callout */}
+      {isStandaloneS3 && (
+        <div className="p-4 rounded-xl bg-amber-950/35 border border-amber-700/70 flex items-start gap-3">
+          <ShieldAlert className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+          <div className="text-sm text-amber-100 leading-relaxed">
+            <span className="font-semibold text-amber-300">
+              Hard Silicon Limit — Why Bare ESP32-S3-Zero Alone Cannot Receive K400 Plus Wireless RF:
+            </span>{' '}
+            The <strong className="text-white">ESP32-S3FH4R2</strong> internal 2.4 GHz radio only
+            supports Wi-Fi and Bluetooth LE—it has no hardware support for Logitech&apos;s proprietary
+            2 Mbps Nordic Enhanced ShockBurst (ESB) radio protocol. Use this{' '}
+            <strong className="text-cyan-300">Standalone BLE Test</strong> mode today (0 wires) to
+            verify flashing, the <code className="font-mono text-amber-200">GPIO 21</code> RGB LED,
+            and live BLE Keyboard/Mouse/Media control on your Xiaomi Pad 7 via the{' '}
+            <code className="font-mono text-amber-200">B</code> button or Serial Monitor—then attach
+            your <strong className="text-white">NRF24L01+</strong> or{' '}
+            <strong className="text-white">Logitech Unifying USB dongle</strong> to bridge the K400
+            Plus wirelessly.
+          </div>
+        </div>
+      )}
       {isNrf52SingleChip && (
         <div className="p-4 rounded-xl bg-emerald-950/35 border border-emerald-700/60 flex items-start gap-3">
           <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
@@ -991,7 +1035,7 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
               </div>
 
               <div className="flex items-center gap-2">
-                {!isNrf24 && (
+                {!isNrf24 && !isStandaloneS3 && (
                   <div className="inline-flex items-center p-0.5 bg-slate-950 border border-slate-800 rounded-lg">
                     <button
                       type="button"
@@ -1079,7 +1123,11 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
                     fontFamily="JetBrains Mono, monospace"
                     fontWeight="600"
                   >
-                    {config.topology === 'usbc_native_otg' ? 'USB-C OTG PORT' : 'USB-C 5V POWER'}
+                    {config.topology === 'usbc_native_otg'
+                      ? 'USB-C OTG PORT'
+                      : isStandaloneS3
+                      ? 'USB-C TO PC'
+                      : 'USB-C 5V POWER'}
                   </text>
                   <text
                     x="520"
@@ -1089,15 +1137,147 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
                     fontSize="8"
                     fontFamily="JetBrains Mono, monospace"
                   >
-                    {isNrf24
-                      ? 'LDO -> 3.3V RAIL'
+                    {isStandaloneS3
+                      ? 'FLASH + SERIAL RELAY'
+                      : isNrf24
+                      ? 'LDO → 3.3V RAIL'
                       : config.topology === 'edge_pads_soft_host'
                       ? 'FEEDS +5V PAD'
                       : 'GPIO 19/20 D-/D+'}
                   </text>
                 </g>
 
-                {isNrf24 ? (
+                {isStandaloneS3 ? (
+                  <g transform="translate(26, 118)">
+                    <rect
+                      x="0"
+                      y="0"
+                      width="284"
+                      height="250"
+                      rx="10"
+                      fill="#0f172a"
+                      stroke="#0284c7"
+                      strokeWidth="1.5"
+                      strokeDasharray="5 4"
+                    />
+                    <text
+                      x="142"
+                      y="30"
+                      textAnchor="middle"
+                      fill="#38bdf8"
+                      fontSize="11.5"
+                      fontWeight="700"
+                      fontFamily="Plus Jakarta Sans, sans-serif"
+                    >
+                      Zero External Wiring Mode
+                    </text>
+                    <text
+                      x="142"
+                      y="50"
+                      textAnchor="middle"
+                      fill="#94a3b8"
+                      fontSize="9"
+                      fontFamily="JetBrains Mono, monospace"
+                    >
+                      Plug USB-C into PC → Flash .ino
+                    </text>
+                    <rect x="18" y="68" width="248" height="72" rx="6" fill="#020617" stroke="#1e293b" />
+                    <text
+                      x="30"
+                      y="88"
+                      fill="#10b981"
+                      fontSize="9.5"
+                      fontWeight="700"
+                      fontFamily="JetBrains Mono, monospace"
+                    >
+                      WORKS TODAY (0 WIRES):
+                    </text>
+                    <text
+                      x="30"
+                      y="105"
+                      fill="#cbd5e1"
+                      fontSize="8.5"
+                      fontFamily="JetBrains Mono, monospace"
+                    >
+                      • BLE 5.0 Pair to Xiaomi Pad 7
+                    </text>
+                    <text
+                      x="30"
+                      y="120"
+                      fill="#cbd5e1"
+                      fontSize="8.5"
+                      fontFamily="JetBrains Mono, monospace"
+                    >
+                      • Tap &apos;B&apos; button → Cursor + Vol Up
+                    </text>
+                    <text
+                      x="30"
+                      y="134"
+                      fill="#cbd5e1"
+                      fontSize="8.5"
+                      fontFamily="JetBrains Mono, monospace"
+                    >
+                      • PC Serial Monitor → Type / !move
+                    </text>
+
+                    <rect x="18" y="152" width="248" height="82" rx="6" fill="#451a03" fillOpacity="0.45" stroke="#b45309" />
+                    <text
+                      x="30"
+                      y="172"
+                      fill="#fbbf24"
+                      fontSize="9.5"
+                      fontWeight="700"
+                      fontFamily="JetBrains Mono, monospace"
+                    >
+                      FOR WIRELESS K400 PLUS RF:
+                    </text>
+                    <text
+                      x="30"
+                      y="189"
+                      fill="#fde68a"
+                      fontSize="8.5"
+                      fontFamily="JetBrains Mono, monospace"
+                    >
+                      ESP32-S3 cannot decode Nordic ESB
+                    </text>
+                    <text
+                      x="30"
+                      y="204"
+                      fill="#fde68a"
+                      fontSize="8.5"
+                      fontFamily="JetBrains Mono, monospace"
+                    >
+                      natively. Next step: wire your
+                    </text>
+                    <text
+                      x="30"
+                      y="219"
+                      fill="#fde68a"
+                      fontSize="8.5"
+                      fontFamily="JetBrains Mono, monospace"
+                    >
+                      NRF24L01+ or Unifying USB dongle.
+                    </text>
+
+                    <path
+                      d="M 284 125 L 382 125"
+                      stroke="#38bdf8"
+                      strokeWidth="2"
+                      strokeDasharray="4 3"
+                    />
+                    <polygon points="386,125 376,119 376,131" fill="#38bdf8" />
+                    <text
+                      x="335"
+                      y="115"
+                      textAnchor="middle"
+                      fill="#7dd3fc"
+                      fontSize="8"
+                      fontFamily="JetBrains Mono, monospace"
+                    >
+                      BLE 5.0 HID
+                    </text>
+                  </g>
+                ) : isNrf24 ? (
                   <g>
                     <text
                       x="24"
@@ -1632,7 +1812,7 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
                   })}
                 </g>
 
-                {isNrf24 ? (
+                {isStandaloneS3 ? null : isNrf24 ? (
                   <g>
                     {NRF24_HEADER_PINS.map((pin) => {
                       const start = getNrfPinCoords(pin.pinNumber);
@@ -1736,12 +1916,16 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <h3 className="text-base font-semibold text-slate-100">
-                    {isNrf24
+                    {isStandaloneS3
+                      ? 'Standalone Bare-Board Bench Test Controls'
+                      : isNrf24
                       ? 'NRF24L01+ 8-Wire SPI Netlist'
                       : '4-Wire USB Type-A Solder Netlist'}
                   </h3>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    Hover any row to trace its wire on the PCB diagram
+                    {isStandaloneS3
+                      ? 'Zero soldering required—verify BLE HID on Xiaomi Pad 7 first'
+                      : 'Hover any row to trace its wire on the PCB diagram'}
                   </p>
                 </div>
 
@@ -1767,151 +1951,185 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
                 )}
               </div>
 
-              {isNrf24 ? (
-                <div className="grid grid-cols-3 gap-2">
-                  {NRF24_HEADER_PINS.filter((p) => p.configKey).map((pin) => {
-                    const key = pin.configKey!;
-                    return (
-                      <div key={pin.pinNumber}>
-                        <label className="block text-[11px] font-mono text-slate-300 mb-1">
-                          Pin {pin.pinNumber}: {pin.name}
-                        </label>
-                        <select
-                          value={config[key]}
-                          onChange={(e) =>
-                            onChangeConfig((prev) => ({
-                              ...prev,
-                              [key]: Number(e.target.value),
-                            }))
-                          }
-                          className="w-full px-2 py-1.5 text-xs font-mono bg-slate-950 border border-slate-700 rounded-lg text-slate-100"
-                        >
-                          {assignablePads.map((pad) => (
-                            <option key={pad.id} value={pad.gpio!}>
-                              GPIO {pad.gpio}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    );
-                  })}
+              {isStandaloneS3 ? (
+                <div className="divide-y divide-slate-800/80 border border-slate-800 rounded-lg overflow-hidden bg-slate-950 text-xs">
+                  <div className="p-3 space-y-1">
+                    <div className="flex items-center justify-between font-mono">
+                      <span className="font-semibold text-cyan-300">Onboard B Button (GPIO 0)</span>
+                      <span className="text-slate-400">Built-in</span>
+                    </div>
+                    <p className="text-slate-400 leading-relaxed">
+                      Short-press once paired to Xiaomi Pad 7 to wiggle the mouse cursor (+35 / -35 px) and fire an Android Volume Up report.
+                    </p>
+                  </div>
+                  <div className="p-3 space-y-1">
+                    <div className="flex items-center justify-between font-mono">
+                      <span className="font-semibold text-emerald-300">Onboard RGB LED (GPIO 21)</span>
+                      <span className="text-slate-400">WS2812</span>
+                    </div>
+                    <p className="text-slate-400 leading-relaxed">
+                      Blue = Advertising BLE 5.0 · Green = Paired &amp; Connected to Xiaomi Pad 7 · Cyan Flash = Sending HID report.
+                    </p>
+                  </div>
+                  <div className="p-3 space-y-1">
+                    <div className="flex items-center justify-between font-mono">
+                      <span className="font-semibold text-slate-100">USB-C Serial Relay (115200)</span>
+                      <span className="text-slate-400">USB CDC</span>
+                    </div>
+                    <p className="text-slate-400 leading-relaxed">
+                      Type any text in Arduino Serial Monitor to type on the Xiaomi Pad 7, or send <code className="font-mono text-cyan-300">!volup</code>, <code className="font-mono text-cyan-300">!home</code>, <code className="font-mono text-cyan-300">!back</code>, <code className="font-mono text-cyan-300">!click</code>, or <code className="font-mono text-cyan-300">!move 40 -20</code>.
+                    </p>
+                  </div>
                 </div>
               ) : (
-                config.topology === 'edge_pads_soft_host' && (
-                  <div className="grid grid-cols-2 gap-3 pt-1">
-                    <div>
-                      <label className="block text-xs font-medium text-slate-300 mb-1">
-                        USB Pin 2: D- (White)
-                      </label>
-                      <select
-                        value={config.dMinusGpio}
-                        onChange={(e) =>
-                          onChangeConfig((prev) => ({
-                            ...prev,
-                            dMinusGpio: Number(e.target.value),
-                          }))
-                        }
-                        className="w-full px-3 py-2 text-xs font-mono bg-slate-950 border border-slate-700 rounded-lg text-slate-100"
-                      >
-                        {assignablePads.map((pad) => (
-                          <option key={pad.id} value={pad.gpio!}>
-                            Pad GPIO {pad.gpio}
-                          </option>
-                        ))}
-                      </select>
+                <>
+                  {isNrf24 ? (
+                    <div className="grid grid-cols-3 gap-2">
+                      {NRF24_HEADER_PINS.filter((p) => p.configKey).map((pin) => {
+                        const key = pin.configKey!;
+                        return (
+                          <div key={pin.pinNumber}>
+                            <label className="block text-[11px] font-mono text-slate-300 mb-1">
+                              Pin {pin.pinNumber}: {pin.name}
+                            </label>
+                            <select
+                              value={config[key]}
+                              onChange={(e) =>
+                                onChangeConfig((prev) => ({
+                                  ...prev,
+                                  [key]: Number(e.target.value),
+                                }))
+                              }
+                              className="w-full px-2 py-1.5 text-xs font-mono bg-slate-950 border border-slate-700 rounded-lg text-slate-100"
+                            >
+                              {assignablePads.map((pad) => (
+                                <option key={pad.id} value={pad.gpio!}>
+                                  GPIO {pad.gpio}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        );
+                      })}
                     </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-300 mb-1">
-                        USB Pin 3: D+ (Green)
-                      </label>
-                      <select
-                        value={config.dPlusGpio}
-                        onChange={(e) =>
-                          onChangeConfig((prev) => ({
-                            ...prev,
-                            dPlusGpio: Number(e.target.value),
-                          }))
-                        }
-                        className="w-full px-3 py-2 text-xs font-mono bg-slate-950 border border-slate-700 rounded-lg text-slate-100"
-                      >
-                        {assignablePads.map((pad) => (
-                          <option key={pad.id} value={pad.gpio!}>
-                            Pad GPIO {pad.gpio}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                )
-              )}
+                  ) : (
+                    config.topology === 'edge_pads_soft_host' && (
+                      <div className="grid grid-cols-2 gap-3 pt-1">
+                        <div>
+                          <label className="block text-xs font-medium text-slate-300 mb-1">
+                            USB Pin 2: D- (White)
+                          </label>
+                          <select
+                            value={config.dMinusGpio}
+                            onChange={(e) =>
+                              onChangeConfig((prev) => ({
+                                ...prev,
+                                dMinusGpio: Number(e.target.value),
+                              }))
+                            }
+                            className="w-full px-3 py-2 text-xs font-mono bg-slate-950 border border-slate-700 rounded-lg text-slate-100"
+                          >
+                            {assignablePads.map((pad) => (
+                              <option key={pad.id} value={pad.gpio!}>
+                                Pad GPIO {pad.gpio}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-300 mb-1">
+                            USB Pin 3: D+ (Green)
+                          </label>
+                          <select
+                            value={config.dPlusGpio}
+                            onChange={(e) =>
+                              onChangeConfig((prev) => ({
+                                ...prev,
+                                dPlusGpio: Number(e.target.value),
+                              }))
+                            }
+                            className="w-full px-3 py-2 text-xs font-mono bg-slate-950 border border-slate-700 rounded-lg text-slate-100"
+                          >
+                            {assignablePads.map((pad) => (
+                              <option key={pad.id} value={pad.gpio!}>
+                                Pad GPIO {pad.gpio}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+                    )
+                  )}
 
-              <div className="divide-y divide-slate-800/80 border border-slate-800 rounded-lg overflow-hidden bg-slate-950 max-h-[300px] overflow-y-auto">
-                {isNrf24
-                  ? NRF24_HEADER_PINS.map((pin) => {
-                      const isActive = hoveredNet === pin.pinNumber;
-                      return (
-                        <div
-                          key={pin.pinNumber}
-                          onMouseEnter={() => setHoveredNet(pin.pinNumber)}
-                          onMouseLeave={() => setHoveredNet(null)}
-                          className={`p-2.5 cursor-pointer ${
-                            isActive ? 'bg-slate-800/80' : 'hover:bg-slate-900/70'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2 text-xs font-mono">
-                            <div className="flex items-center gap-2">
-                              <span
-                                className={`w-2.5 h-2.5 shrink-0 ${
-                                  pin.isSquarePad ? 'rounded-none' : 'rounded-full'
-                                }`}
-                                style={{ backgroundColor: pin.hexColor }}
-                              />
-                              <span className="font-semibold text-slate-100">
-                                Pin {pin.pinNumber}: {pin.name}
-                              </span>
+                  <div className="divide-y divide-slate-800/80 border border-slate-800 rounded-lg overflow-hidden bg-slate-950 max-h-[300px] overflow-y-auto">
+                    {isNrf24
+                      ? NRF24_HEADER_PINS.map((pin) => {
+                          const isActive = hoveredNet === pin.pinNumber;
+                          return (
+                            <div
+                              key={pin.pinNumber}
+                              onMouseEnter={() => setHoveredNet(pin.pinNumber)}
+                              onMouseLeave={() => setHoveredNet(null)}
+                              className={`p-2.5 cursor-pointer ${
+                                isActive ? 'bg-slate-800/80' : 'hover:bg-slate-900/70'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2 text-xs font-mono">
+                                <div className="flex items-center gap-2">
+                                  <span
+                                    className={`w-2.5 h-2.5 shrink-0 ${
+                                      pin.isSquarePad ? 'rounded-none' : 'rounded-full'
+                                    }`}
+                                    style={{ backgroundColor: pin.hexColor }}
+                                  />
+                                  <span className="font-semibold text-slate-100">
+                                    Pin {pin.pinNumber}: {pin.name}
+                                  </span>
+                                </div>
+                                <span className="text-cyan-300 font-semibold">
+                                  → {pin.targetLabel(config)}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-400 mt-1 leading-relaxed">
+                                {pin.electricalNote(config)}
+                              </p>
                             </div>
-                            <span className="text-cyan-300 font-semibold">
-                              → {pin.targetLabel(config)}
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-slate-400 mt-1 leading-relaxed">
-                            {pin.electricalNote(config)}
-                          </p>
-                        </div>
-                      );
-                    })
-                  : USB_UNIFYING_CONTACTS.map((contact) => {
-                      const isActive = hoveredNet === contact.pinNumber;
-                      return (
-                        <div
-                          key={contact.pinNumber}
-                          onMouseEnter={() => setHoveredNet(contact.pinNumber)}
-                          onMouseLeave={() => setHoveredNet(null)}
-                          className={`p-3 cursor-pointer ${
-                            isActive ? 'bg-slate-800/80' : 'hover:bg-slate-900/70'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2 text-xs font-mono">
-                            <div className="flex items-center gap-2">
-                              <span
-                                className="w-2.5 h-2.5 rounded-full shrink-0"
-                                style={{ backgroundColor: contact.hexColor }}
-                              />
-                              <span className="font-semibold text-slate-100">
-                                Pin {contact.pinNumber}: {contact.signal}
-                              </span>
+                          );
+                        })
+                      : USB_UNIFYING_CONTACTS.map((contact) => {
+                          const isActive = hoveredNet === contact.pinNumber;
+                          return (
+                            <div
+                              key={contact.pinNumber}
+                              onMouseEnter={() => setHoveredNet(contact.pinNumber)}
+                              onMouseLeave={() => setHoveredNet(null)}
+                              className={`p-3 cursor-pointer ${
+                                isActive ? 'bg-slate-800/80' : 'hover:bg-slate-900/70'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2 text-xs font-mono">
+                                <div className="flex items-center gap-2">
+                                  <span
+                                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                                    style={{ backgroundColor: contact.hexColor }}
+                                  />
+                                  <span className="font-semibold text-slate-100">
+                                    Pin {contact.pinNumber}: {contact.signal}
+                                  </span>
+                                </div>
+                                <span className="text-cyan-300 font-semibold">
+                                  → {contact.targetPadLabel(config)}
+                                </span>
+                              </div>
+                              <p className="text-xs text-slate-400 mt-1 leading-relaxed">
+                                {contact.electricalNote(config)}
+                              </p>
                             </div>
-                            <span className="text-cyan-300 font-semibold">
-                              → {contact.targetPadLabel(config)}
-                            </span>
-                          </div>
-                          <p className="text-xs text-slate-400 mt-1 leading-relaxed">
-                            {contact.electricalNote(config)}
-                          </p>
-                        </div>
-                      );
-                    })}
-              </div>
+                          );
+                        })}
+                  </div>
+                </>
+              )}
             </div>
 
             <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4 space-y-3">
@@ -1921,7 +2139,7 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
                   Your Purchased Hardware Reference
                 </div>
                 <span className="text-xs font-mono text-slate-400">
-                  {isNrf24 ? 'ESP32-S3-Zero + NRF24L01+' : 'ESP32-S3-Zero'}
+                  {isNrf24 ? 'ESP32-S3-Zero + NRF24L01+' : 'ESP32-S3-Zero Only'}
                 </span>
               </div>
 
@@ -1955,7 +2173,9 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
               <div className="flex items-start gap-2 text-xs text-slate-400">
                 <Info className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
                 <span>
-                  {isNrf24
+                  {isStandaloneS3
+                    ? 'Ready to flash over USB-C right now with zero wires. When ready to receive wireless K400 Plus packets, wire your NRF24L01+ or Logitech USB dongle.'
+                    : isNrf24
                     ? 'Keep the NRF24L01+ antenna 25–30 mm away from the ESP32-S3-Zero bottom red ceramic antenna.'
                     : 'Grouping all 4 wires on the top-left edge keeps the bottom ceramic BLE antenna clear.'}
                 </span>

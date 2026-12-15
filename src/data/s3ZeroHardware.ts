@@ -1,4 +1,5 @@
 export type WiringTopology =
+  | 's3_standalone_ble_test'
   | 'nrf52840_single_chip'
   | 'nrf24_rf_emulator'
   | 'edge_pads_soft_host'
@@ -57,7 +58,7 @@ export interface BridgeConfig {
 }
 
 export const DEFAULT_BRIDGE_CONFIG: BridgeConfig = {
-  topology: 'nrf52840_single_chip',
+  topology: 'nrf24_rf_emulator',
   nrf52PowerSource: 'usb_c_only',
   nrf52PairTriggerPin: 'P0.17',
   dMinusGpio: 1,
