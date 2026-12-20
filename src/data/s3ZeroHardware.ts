@@ -466,45 +466,46 @@ export interface Nrf24HeaderPin {
 
 /**
  * Exact 2x4 pinout of the DKJNA / standard black-PCB NRF24L01+ module (Component Side Top View,
- * PCB Meander Antenna on LEFT, 16MHz Crystal on TOP, 2x4 Header on RIGHT, Square Pad at Top-Left = Pin 1 GND)
+ * PCB Meander Antenna on LEFT, 16MHz Crystal on TOP, 2x4 Header on RIGHT,
+ * Square Pad at BOTTOM-RIGHT = Pin 1 GND)
  */
 export const NRF24_HEADER_PINS: Nrf24HeaderPin[] = [
   {
     pinNumber: 1,
     name: 'GND',
-    row: 0,
-    col: 0,
+    row: 3,
+    col: 1,
     isSquarePad: true,
-    hexColor: '#94a3b8',
-    wireColorName: 'Black',
+    hexColor: '#ef4444',
+    wireColorName: 'Red',
     targetPadId: () => 'GND',
     targetLabel: () => 'Pad GND (Top-Left #2)',
     electricalNote: () =>
-      'Square solder pad on the NRF24L01+ PCB (closest to crystal). Connect to ESP32-S3-Zero GND + negative leg of 10µF–47µF capacitor.',
+      'Square solder pad at BOTTOM-RIGHT of the NRF24L01+ header (opposite the crystal). Connect to ESP32-S3-Zero GND + negative (−ve, shorter/striped) leg of 10µF–47µF capacitor.',
   },
   {
     pinNumber: 2,
     name: 'VCC (3.3V)',
-    row: 0,
-    col: 1,
-    hexColor: '#f97316',
-    wireColorName: 'Orange (3.3V ONLY)',
+    row: 3,
+    col: 0,
+    hexColor: '#ea580c',
+    wireColorName: 'Orange',
     targetPadId: () => '3V3',
     targetLabel: () => 'Pad 3V3 (Top-Left #3)',
     electricalNote: (cfg) =>
-      `CRITICAL: 3.3V ONLY (1.9V–3.6V max). NEVER wire to 5V! ${
+      `CRITICAL: 3.3V ONLY (1.9V–3.6V max). NEVER wire to 5V! Bottom-left inner pin next to the square GND pad. ${
         cfg.nrfUseDecouplingCap
-          ? 'Solder a 10µF–47µF capacitor directly across Pin 2 (VCC) and Pin 1 (GND) on the NRF24 header to prevent 2.4GHz TX/ACK brownouts.'
+          ? 'Solder a 10µF–47µF capacitor directly across Pin 2 (VCC / +ve) and Pin 1 (GND / −ve) to prevent 2.4GHz TX/ACK brownouts.'
           : 'Strongly recommended to add a 10µF–47µF decoupling cap across Pin 1 & Pin 2.'
       }`,
   },
   {
     pinNumber: 3,
     name: 'CE',
-    row: 1,
-    col: 0,
-    hexColor: '#38bdf8',
-    wireColorName: 'Sky Blue',
+    row: 2,
+    col: 1,
+    hexColor: '#3b82f6',
+    wireColorName: 'Blue',
     configKey: 'nrfCeGpio',
     targetPadId: (cfg) => `GPIO${cfg.nrfCeGpio}`,
     targetLabel: (cfg) => `Pad GPIO ${cfg.nrfCeGpio}`,
@@ -514,8 +515,8 @@ export const NRF24_HEADER_PINS: Nrf24HeaderPin[] = [
   {
     pinNumber: 4,
     name: 'CSN',
-    row: 1,
-    col: 1,
+    row: 2,
+    col: 0,
     hexColor: '#eab308',
     wireColorName: 'Yellow',
     configKey: 'nrfCsnGpio',
@@ -527,23 +528,23 @@ export const NRF24_HEADER_PINS: Nrf24HeaderPin[] = [
   {
     pinNumber: 5,
     name: 'SCK',
-    row: 2,
-    col: 0,
-    hexColor: '#a855f7',
-    wireColorName: 'Purple',
+    row: 1,
+    col: 1,
+    hexColor: '#22c55e',
+    wireColorName: 'Green',
     configKey: 'nrfSckGpio',
     targetPadId: (cfg) => `GPIO${cfg.nrfSckGpio}`,
     targetLabel: (cfg) => `Pad GPIO ${cfg.nrfSckGpio}`,
     electricalNote: () =>
-      'SPI Clock (10 MHz). Default GPIO 12 maps directly to ESP32-S3 native hardware FSPICLK.',
+      'SPI Clock (4 MHz). Default GPIO 12 maps directly to ESP32-S3 native hardware FSPICLK.',
   },
   {
     pinNumber: 6,
     name: 'MOSI',
-    row: 2,
-    col: 1,
-    hexColor: '#10b981',
-    wireColorName: 'Green',
+    row: 1,
+    col: 0,
+    hexColor: '#fdba74',
+    wireColorName: 'Light Orange',
     configKey: 'nrfMosiGpio',
     targetPadId: (cfg) => `GPIO${cfg.nrfMosiGpio}`,
     targetLabel: (cfg) => `Pad GPIO ${cfg.nrfMosiGpio}`,
@@ -553,10 +554,10 @@ export const NRF24_HEADER_PINS: Nrf24HeaderPin[] = [
   {
     pinNumber: 7,
     name: 'MISO',
-    row: 3,
-    col: 0,
-    hexColor: '#f8fafc',
-    wireColorName: 'White',
+    row: 0,
+    col: 1,
+    hexColor: '#a86434',
+    wireColorName: 'Brown',
     configKey: 'nrfMisoGpio',
     targetPadId: (cfg) => `GPIO${cfg.nrfMisoGpio}`,
     targetLabel: (cfg) => `Pad GPIO ${cfg.nrfMisoGpio}`,
@@ -566,10 +567,10 @@ export const NRF24_HEADER_PINS: Nrf24HeaderPin[] = [
   {
     pinNumber: 8,
     name: 'IRQ',
-    row: 3,
-    col: 1,
-    hexColor: '#ec4899',
-    wireColorName: 'Pink',
+    row: 0,
+    col: 0,
+    hexColor: '#ef4444',
+    wireColorName: 'Red',
     configKey: 'nrfIrqGpio',
     targetPadId: (cfg) => `GPIO${cfg.nrfIrqGpio}`,
     targetLabel: (cfg) => `Pad GPIO ${cfg.nrfIrqGpio}`,

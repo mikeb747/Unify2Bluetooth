@@ -311,8 +311,8 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
             <code className="font-mono text-amber-200 font-semibold">3V3</code> pad—
             <strong className="text-red-300">never connect it to 5V</strong>. Solder a{' '}
             <code className="font-mono text-amber-200 font-semibold">10 µF – 47 µF</code> capacitor
-            directly across Pin 2 (<code className="font-mono">VCC</code>) and the square Pin 1 (
-            <code className="font-mono">GND</code>).
+            directly across Pin 2 (<code className="font-mono">VCC / +ve</code>) and the square Pin 1 (
+            <code className="font-mono">GND / −ve</code>, shorter leg / striped side).
           </div>
         </div>
       )}
@@ -1296,7 +1296,7 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
                       fontSize="9"
                       fontFamily="JetBrains Mono, monospace"
                     >
-                      Antenna Left · Crystal Top · Square Pin 1 = GND
+                      Antenna Left · Crystal Top · Bottom-Right Square = Pin 1 GND
                     </text>
 
                     <rect
@@ -1371,32 +1371,62 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
                     {config.nrfUseDecouplingCap && (
                       <g>
                         <path
-                          d="M 190 166 L 190 138 L 224 138 L 224 166"
+                          d="M 190 268 L 190 300 L 224 300 L 224 268"
                           fill="none"
                           stroke="#fbbf24"
                           strokeWidth="1.6"
                           strokeDasharray="3 2"
                         />
                         <rect
-                          x="196"
-                          y="128"
-                          width="22"
+                          x="194"
+                          y="292"
+                          width="26"
                           height="16"
                           rx="3"
                           fill="#78350f"
                           stroke="#f59e0b"
                           strokeWidth="1.2"
                         />
+                        <rect
+                          x="216"
+                          y="292"
+                          width="4"
+                          height="16"
+                          rx="1.5"
+                          fill="#e2e8f0"
+                        />
                         <text
-                          x="207"
-                          y="139"
+                          x="205"
+                          y="303"
                           textAnchor="middle"
                           fill="#fef3c7"
-                          fontSize="7"
+                          fontSize="6.5"
                           fontWeight="700"
                           fontFamily="JetBrains Mono, monospace"
                         >
                           10µF
+                        </text>
+                        <text
+                          x="184"
+                          y="304"
+                          textAnchor="end"
+                          fill="#fdba74"
+                          fontSize="9.5"
+                          fontWeight="800"
+                          fontFamily="JetBrains Mono, monospace"
+                        >
+                          +
+                        </text>
+                        <text
+                          x="231"
+                          y="304"
+                          textAnchor="start"
+                          fill="#f8fafc"
+                          fontSize="10"
+                          fontWeight="800"
+                          fontFamily="JetBrains Mono, monospace"
+                        >
+                          −
                         </text>
                       </g>
                     )}
@@ -1447,7 +1477,7 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
                       );
                     })}
 
-                    <g transform="translate(24, 322)">
+                    <g transform="translate(24, 326)">
                       <rect x="0" y="0" width="224" height="112" rx="6" fill="#0f172a" stroke="#1e293b" />
                       <text
                         x="10"
@@ -2085,6 +2115,10 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
                                   <span className="font-semibold text-slate-100">
                                     Pin {pin.pinNumber}: {pin.name}
                                   </span>
+                                  <span aria-hidden="true" className="text-slate-600">
+                                    ·
+                                  </span>
+                                  <span className="text-slate-400">{pin.wireColorName}</span>
                                 </div>
                                 <span className="text-cyan-300 font-semibold">
                                   → {pin.targetLabel(config)}

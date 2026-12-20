@@ -524,10 +524,11 @@ static volatile bool bleConnected     = false;
 
 static inline void setStatusLed(uint8_t r, uint8_t g, uint8_t b) {
 #if ENABLE_RGB_DIAGNOSTICS
+  // ESP32-S3-Zero onboard WS2812 swaps Red and Green channels (RGB vs GRB)
   #if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
-  rgbLedWrite(ONBOARD_RGB_LED_GPIO, r, g, b);
+  rgbLedWrite(ONBOARD_RGB_LED_GPIO, g, r, b);
   #else
-  neopixelWrite(ONBOARD_RGB_LED_GPIO, r, g, b);
+  neopixelWrite(ONBOARD_RGB_LED_GPIO, g, r, b);
   #endif
 #endif
 }
@@ -849,7 +850,7 @@ static inline bool decryptUnifyingKeyboardFrame(
  *  - Target Tablet: Xiaomi Pad 7 (HyperOS / Android)
  *
  * CRITICAL WIRING SUMMARY (3.3V ONLY — NEVER WIRE NRF24 VCC TO 5V!):
- *  - NRF24 Pin 1 (GND - Square Pad) -> ESP32-S3-Zero Pad GND  (+ 10uF-47uF cap -)
+ *  - NRF24 Pin 1 (GND - Bottom-Right Square Pad) -> ESP32-S3-Zero Pad GND (+ 10uF-47uF cap -)
  *  - NRF24 Pin 2 (VCC - 3.3V ONLY!) -> ESP32-S3-Zero Pad 3V3  (+ 10uF-47uF cap +)
  *  - NRF24 Pin 3 (CE)               -> ESP32-S3-Zero Pad GPIO ${config.nrfCeGpio}
  *  - NRF24 Pin 4 (CSN)              -> ESP32-S3-Zero Pad GPIO ${config.nrfCsnGpio}
@@ -911,7 +912,7 @@ static inline bool decryptUnifyingKeyboardFrame(
 // 2. GLOBALS & DUAL-CORE SYNCHRONIZATION
 // =============================================================================
 static SPIClass nrfSpi(FSPI);
-static RF24 radio(NRF_CE_GPIO, NRF_CSN_GPIO, 10000000);
+static RF24 radio(NRF_CE_GPIO, NRF_CSN_GPIO, 4000000); // 4 MHz is rock-solid over jumper wires
 static Preferences nvsStore;
 
 static QueueHandle_t hidPacketQueue   = nullptr;
@@ -923,14 +924,16 @@ static BLECharacteristic* inputMedia  = nullptr;
 
 static volatile bool bleConnected     = false;
 static volatile bool pairingModeReq   = false;
+static volatile bool nrfRadioReady    = false;
 static UnifyingPairedDevice pairedDev = {};
 
 static inline void setStatusLed(uint8_t r, uint8_t g, uint8_t b) {
 #if ENABLE_RGB_DIAGNOSTICS
+  // ESP32-S3-Zero onboard WS2812 swaps Red and Green channels (RGB vs GRB)
   #if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
-  rgbLedWrite(ONBOARD_RGB_LED_GPIO, r, g, b);
+  rgbLedWrite(ONBOARD_RGB_LED_GPIO, g, r, b);
   #else
-  neopixelWrite(ONBOARD_RGB_LED_GPIO, r, g, b);
+  neopixelWrite(ONBOARD_RGB_LED_GPIO, g, r, b);
   #endif
 #endif
 }
@@ -977,10 +980,12 @@ class S3BleCallbacks : public BLEServerCallbacks {
   void onConnect(BLEServer* pServer) override {
     bleConnected = true;
     setStatusLed(0, RGB_MAX_BRIGHTNESS, 4); // Green = Xiaomi Pad 7 Linked
+    Serial.println("[BLE] Connected to Xiaomi Pad 7!");
   }
   void onDisconnect(BLEServer* pServer) override {
     bleConnected = false;
     setStatusLed(0, 8, RGB_MAX_BRIGHTNESS); // Blue = Advertising
+    Serial.println("[BLE] Disconnected — restarting advertising...");
     BLEDevice::startAdvertising();
   }
 };
@@ -1151,21 +1156,28 @@ void handleUnifyingRfPayload(const uint8_t* buf, uint8_t len) {
 void nrf24ReceiverTaskCore1(void* pvParameters) {
   nrfSpi.begin(NRF_SCK_GPIO, NRF_MISO_GPIO, NRF_MOSI_GPIO, NRF_CSN_GPIO);
 
-  if (!radio.begin(&nrfSpi)) {
-    // Hardware Fault: Red Blink -> Check 3.3V power + 10uF cap + SPI wiring!
-    while (true) {
-      setStatusLed(RGB_MAX_BRIGHTNESS, 0, 0);
+  // Retry every 2s instead of locking Core 1 permanently if wiring/power is loose
+  while (!radio.begin(&nrfSpi)) {
+    nrfRadioReady = false;
+    Serial.println("[NRF24] ERROR: radio.begin() FAILED! Check 3V3 (NOT 5V), GND, 10uF cap, and SPI wires (SCK/MISO/MOSI/CSN/CE).");
+    for (int i = 0; i < 3; i++) {
+      setStatusLed(RGB_MAX_BRIGHTNESS, 0, 0); // True RED blink = NRF24 SPI/Power Fault
       vTaskDelay(pdMS_TO_TICKS(300));
       setStatusLed(0, 0, 0);
       vTaskDelay(pdMS_TO_TICKS(300));
     }
   }
 
+  nrfRadioReady = true;
+  Serial.println("[NRF24] OK: NRF24L01+ detected over FSPI!");
+  setStatusLed(bleConnected ? 0 : 0, bleConnected ? RGB_MAX_BRIGHTNESS : 8, bleConnected ? 4 : RGB_MAX_BRIGHTNESS);
+
   pinMode(NRF_IRQ_GPIO, INPUT_PULLUP);
   attachInterrupt(digitalPinToInterrupt(NRF_IRQ_GPIO), onNrf24IrqFalling, FALLING);
 
   if (pairedDev.valid) {
     configureRadioForUnifying(pairedDev.rfAddr, UNIFYING_CHANNELS[pairedDev.lastChannel]);
+    Serial.println("[NRF24] Loaded paired K400+ key from NVS flash.");
   }
 
   uint8_t rxBuf[32];
@@ -1174,9 +1186,14 @@ void nrf24ReceiverTaskCore1(void* pvParameters) {
   while (true) {
     if (pairingModeReq) {
       pairingModeReq = false;
+      Serial.println("[PAIR] Entering 25s Unifying Pairing Mode (LED = Magenta). Switch K400+ OFF -> ON close to NRF24L01+...");
       if (runUnifyingPairingSequence()) {
         configureRadioForUnifying(pairedDev.rfAddr, UNIFYING_CHANNELS[pairedDev.lastChannel]);
         setStatusLed(0, RGB_MAX_BRIGHTNESS, 4);
+        Serial.println("[PAIR] SUCCESS! K400+ paired & AES-128 key saved to NVS.");
+      } else {
+        Serial.println("[PAIR] Timed out (no K400+ pairing packet heard). Hold B for 2s to try again.");
+        setStatusLed(0, bleConnected ? RGB_MAX_BRIGHTNESS : 8, bleConnected ? 4 : RGB_MAX_BRIGHTNESS);
       }
     }
 
@@ -1203,8 +1220,13 @@ void nrf24ReceiverTaskCore1(void* pvParameters) {
 }
 
 void setup() {
+  Serial.begin(115200);
   pinMode(ONBOARD_BOOT_BTN_GPIO, INPUT_PULLUP);
   setStatusLed(RGB_MAX_BRIGHTNESS, 14, 0); // Amber = Booting
+
+  Serial.println("[BOOT] ESP32-S3-Zero + NRF24L01+ Unifying Bridge starting...");
+  Serial.printf("[PINS] CE:%d CSN:%d SCK:%d MOSI:%d MISO:%d IRQ:%d\\n",
+                NRF_CE_GPIO, NRF_CSN_GPIO, NRF_SCK_GPIO, NRF_MOSI_GPIO, NRF_MISO_GPIO, NRF_IRQ_GPIO);
 
   hidPacketQueue = xQueueCreate(32, sizeof(HidBridgePacket));
   nrfIrqSem      = xSemaphoreCreateBinary();
@@ -1228,14 +1250,21 @@ void setup() {
 void loop() {
   // Detect 2-second hold on onboard 'B' (GPIO 0) button to enter K400+ Pairing Mode
   static unsigned long btnDownMs = 0;
+  static bool btnTriggered = false;
   if (digitalRead(ONBOARD_BOOT_BTN_GPIO) == LOW) {
     if (btnDownMs == 0) btnDownMs = millis();
-    if (millis() - btnDownMs > 2000 && !pairingModeReq) {
-      pairingModeReq = true;
-      btnDownMs = 0;
+    if (!btnTriggered && millis() - btnDownMs > 2000) {
+      btnTriggered = true;
+      if (nrfRadioReady) {
+        pairingModeReq = true;
+        Serial.println("[BTN] B held 2s -> triggering pairing mode.");
+      } else {
+        Serial.println("[BTN] B held 2s, but NRF24L01+ is not detected yet! Fix wiring/power first.");
+      }
     }
   } else {
     btnDownMs = 0;
+    btnTriggered = false;
   }
 
   HidBridgePacket pkt;
@@ -1370,10 +1399,11 @@ static volatile bool bleConnected       = false;
 
 static inline void setStatusLed(uint8_t r, uint8_t g, uint8_t b) {
 #if ENABLE_RGB_DIAGNOSTICS
+  // ESP32-S3-Zero onboard WS2812 swaps Red and Green channels (RGB vs GRB)
   #if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
-  rgbLedWrite(ONBOARD_RGB_LED_GPIO, r, g, b);
+  rgbLedWrite(ONBOARD_RGB_LED_GPIO, g, r, b);
   #else
-  neopixelWrite(ONBOARD_RGB_LED_GPIO, r, g, b);
+  neopixelWrite(ONBOARD_RGB_LED_GPIO, g, r, b);
   #endif
 #endif
 }
