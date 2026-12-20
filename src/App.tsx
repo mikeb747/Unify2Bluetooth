@@ -8,8 +8,7 @@ import { BridgeConfig, DEFAULT_BRIDGE_CONFIG } from './data/s3ZeroHardware';
 import { WiringStudio } from './components/WiringStudio';
 import { K400HidLab } from './components/K400HidLab';
 import { FirmwareExporter } from './components/FirmwareExporter';
-import { generateFirmwareFiles } from './utils/firmwareGenerator';
-import { ArrowRight, Cpu, Download, Layers, Radio, Zap } from 'lucide-react';
+import { ArrowRight, Cpu, Layers, Radio, Zap } from 'lucide-react';
 
 const STORAGE_KEY = 'unifying_ble_bridge_config_v4';
 
@@ -37,23 +36,6 @@ export default function App() {
   const isNrf52 = config.topology === 'nrf52840_single_chip';
   const isNrf24 = config.topology === 'nrf24_rf_emulator';
   const isStandaloneS3 = config.topology === 's3_standalone_ble_test';
-
-  const handleExportPrimaryFirmware = () => {
-    const files = generateFirmwareFiles(config);
-    const primary = files[0];
-    const cleanName = primary.filename.includes('/')
-      ? primary.filename.split('/').pop()!
-      : primary.filename;
-    const blob = new Blob([primary.content], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = cleanName;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-  };
 
   return (
     <div className="min-h-screen bg-[#090d16] text-slate-100 flex flex-col">
@@ -98,17 +80,6 @@ export default function App() {
             Firmware Generator
           </a>
         </nav>
-
-        <div className="flex items-center gap-3 shrink-0">
-          <button
-            type="button"
-            onClick={handleExportPrimaryFirmware}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-slate-950 bg-cyan-400 hover:bg-cyan-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
-          >
-            <Download className="w-3.5 h-3.5" />
-            {isNrf52 ? 'Export main.c (nRF52840)' : 'Export Firmware (.ino)'}
-          </button>
-        </div>
       </header>
 
       {/* Main Content Container */}

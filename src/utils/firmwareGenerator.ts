@@ -723,8 +723,10 @@ build_flags =
 #include <Arduino.h>
 #include "mbedtls/aes.h"
 
-// Global Logitech Unifying Pairing Address (Ch 5 / 2405 MHz)
-static const uint8_t UNIFYING_PAIRING_ADDR[5] = { 0xBB, 0x0A, 0xDC, 0xA5, 0x75 };
+// Global Logitech Unifying Pairing Address (BB:0A:DC:A5:75)
+// Note: TMRh20 RF24 writes addr[0] as LSB (first byte on air), so we define both orders
+static const uint8_t UNIFYING_PAIRING_ADDR[5]     = { 0xBB, 0x0A, 0xDC, 0xA5, 0x75 };
+static const uint8_t UNIFYING_PAIRING_ADDR_LSB[5] = { 0x75, 0xA5, 0xDC, 0x0A, 0xBB };
 
 // Standard 24-Channel Logitech Unifying 2.4 GHz Hopping Table (2400 + ch MHz)
 static const uint8_t UNIFYING_CHANNELS[24] = {
@@ -1034,79 +1036,302 @@ void configureRadioForUnifying(const uint8_t addr[5], uint8_t rfChannel) {
   radio.setAutoAck(true);
   radio.enableDynamicPayloads();
   radio.enableAckPayload();
-  radio.setPALevel(RF24_PA_LOW); // Low PA avoids saturating nearby K400 Plus
+  radio.setPALevel(RF24_PA_HIGH); // -6 dBm gives reliable ACK link to nearby K400+
   radio.setChannel(rfChannel);
   radio.openReadingPipe(1, addr);
+  radio.flush_rx();
+  radio.flush_tx(); // Clear any stale pairing ACK payloads
   radio.startListening();
+}
+
+void configureRadioForPairing(uint8_t rfChannel) {
+  radio.stopListening();
+  radio.setDataRate(RF24_2MBPS);
+  radio.setCRCLength(RF24_CRC_16);
+  radio.setAddressWidth(5);
+  radio.setAutoAck(true);
+  radio.enableDynamicPayloads();
+  radio.enableAckPayload();
+  radio.setPALevel(RF24_PA_HIGH);
+  radio.setChannel(rfChannel);
+  // Pipe 1 (LSB-first) is the confirmed Logitech Unifying pairing address order on RF24
+  radio.openReadingPipe(0, UNIFYING_PAIRING_ADDR);
+  radio.openReadingPipe(1, UNIFYING_PAIRING_ADDR_LSB);
+  radio.flush_rx();
+  radio.flush_tx();
+  radio.startListening();
+}
+
+// Fast pipe switch without rewriting unchanged RF config registers or dropping RX FIFO
+void openPairingPipesDualAck(const uint8_t pipe0Addr[5],
+                             const uint8_t* pipe0Ack,
+                             uint8_t pipe0AckLen,
+                             const uint8_t pipe1Addr[5],
+                             const uint8_t* pipe1Ack,
+                             uint8_t pipe1AckLen,
+                             uint8_t rfChannel) {
+  radio.stopListening();
+  radio.setChannel(rfChannel);
+  radio.openReadingPipe(0, pipe0Addr);
+  radio.openReadingPipe(1, pipe1Addr);
+  radio.flush_tx();
+  radio.writeAckPayload(1, pipe1Ack, pipe1AckLen);
+  radio.writeAckPayload(0, pipe0Ack, pipe0AckLen);
+  radio.startListening();
+}
+
+void printHexLine(const char* tag, const uint8_t* buf, uint8_t len) {
+  Serial.printf("[%s len=%u] ", tag, len);
+  for (uint8_t i = 0; i < len; i++) {
+    Serial.printf("%02X ", buf[i]);
+  }
+  Serial.println();
+}
+
+void printRadioDiagnostics(const char* tag) {
+  Serial.printf("[%s] chipConnected=%d ch=%d rate=%d (1=2M) crc=%d (2=16b) pa=%d\\n",
+                tag,
+                radio.isChipConnected() ? 1 : 0,
+                (int)radio.getChannel(),
+                (int)radio.getDataRate(),
+                (int)radio.getCRCLength(),
+                (int)radio.getPALevel());
+}
+
+void queueSinglePipeAck(uint8_t pipe, const uint8_t* ackBuf, uint8_t ackLen) {
+  radio.flush_tx();
+  radio.writeAckPayload(pipe, ackBuf, ackLen);
+}
+
+void queueDualPipeAck(const uint8_t* pipe0Ack, uint8_t pipe0Len,
+                      const uint8_t* pipe1Ack, uint8_t pipe1Len) {
+  radio.flush_tx();
+  radio.writeAckPayload(1, pipe1Ack, pipe1Len);
+  radio.writeAckPayload(0, pipe0Ack, pipe0Len);
 }
 
 bool runUnifyingPairingSequence() {
   setStatusLed(RGB_MAX_BRIGHTNESS, 0, RGB_MAX_BRIGHTNESS); // Magenta = Pairing Mode
-  uint8_t newAddr[5] = { 0xE7, 0xA4, 0x3C, 0x71, 0x01 };
-  uint8_t dongleNonce[4] = { 0x1A, 0x2B, 0x3C, 0x4D };
-  uint8_t keyMaterial[16] = {};
-  uint8_t rxBuf[32] = {};
-  uint8_t ackBuf[22] = {};
+  uint8_t newAddr[5]       = { 0xE7, 0xA4, 0x3C, 0x71, 0x01 }; // Updated from 5F 01 rxBuf[3..7]
+  uint8_t newAddrLsb[5]    = { 0x01, 0x71, 0x3C, 0xA4, 0xE7 }; // Reversed for TMRh20 RF24 pipe
+  uint8_t dongleNonce[4]   = { 0x1A, 0x2B, 0x3C, 0x4D };
+  uint8_t keyMaterial[16]  = {};
+  uint8_t rxBuf[32]        = {};
+  uint8_t stage1AckBuf[22] = {};
+  uint8_t stage2AckBuf[22] = {};
+  uint8_t stage3AckBuf[22] = {};
 
-  // Listen on global pairing address BB:0A:DC:A5:75 (Ch 5)
-  configureRadioForUnifying(UNIFYING_PAIRING_ADDR, UNIFYING_CHANNELS[0]);
+  // Pre-build Step 1/2/3 ACK payloads up front so transitions take microseconds
+  stage1AckBuf[0]  = 0x00;
+  stage1AckBuf[1]  = 0x1F;
+  stage1AckBuf[2]  = 0x01;
+  memcpy(&stage1AckBuf[3], newAddr, 5);
+  stage1AckBuf[8]  = 0x08;
+  stage1AckBuf[9]  = 0x88;
+  stage1AckBuf[10] = 0x08;
+  stage1AckBuf[11] = 0x04;
+  stage1AckBuf[12] = 0x01;
+  stage1AckBuf[13] = 0x01;
+  stage1AckBuf[14] = 0x0D;
+  unifyingSetChecksum(stage1AckBuf, 22);
 
-  // Pre-load Step 1 Auto-ACK Response assigning new 5-byte working RF address
-  memset(ackBuf, 0, sizeof(ackBuf));
-  ackBuf[0] = 0x00;
-  ackBuf[1] = 0x1F;
-  ackBuf[2] = 0x01;
-  memcpy(&ackBuf[3], newAddr, 5);
-  ackBuf[8] = 0x08; // Default report interval 8 ms
-  unifyingSetChecksum(ackBuf, 22);
-  radio.writeAckPayload(1, ackBuf, 22);
+  stage2AckBuf[0] = 0x00;
+  stage2AckBuf[1] = 0x1F;
+  stage2AckBuf[2] = 0x02;
+  memcpy(&stage2AckBuf[3], dongleNonce, 4);
+  unifyingSetChecksum(stage2AckBuf, 22);
 
-  unsigned long startMs = millis();
-  uint8_t stage = 1;
+  stage3AckBuf[0] = 0x00;
+  stage3AckBuf[1] = 0x1F;
+  stage3AckBuf[2] = 0x03;
+  unifyingSetChecksum(stage3AckBuf, 22);
+
+  uint8_t chIdx = 0;
+  uint8_t curCh = UNIFYING_CHANNELS[chIdx];
+  configureRadioForPairing(curCh);
+  // Pre-load empty/placeholder 1F 01 on both pipes before first 5F 01 arrives
+  queueDualPipeAck(stage1AckBuf, 22, stage1AckBuf, 22);
+
+  printRadioDiagnostics("PAIR");
+  Serial.println("[PAIR] Sweeping all 24 Unifying channels (5..74) every ~45ms...");
+  Serial.println("[PAIR] Keep-alive mode: Pipe 1 stays open on BB:0A:DC:A5:75 to serve 1F 01 on 40 01!");
+
+  unsigned long startMs      = millis();
+  unsigned long lastHopMs    = startMs;
+  unsigned long lastBeatMs   = startMs;
+  unsigned long stageStartMs = startMs;
+  unsigned long rxCount      = 0;
+  uint8_t stage              = 1; // 1=wait 5F 01, 2=wait 40 01/5F 02, 3=wait 40 02/5F 03, 4=wait 40 03/0F 06
+  uint8_t matchedChIdx       = 0;
+  bool gotKeepAlive4001      = false;
+  uint16_t loopTicks         = 0;
 
   while (millis() - startMs < 25000) {
-    if (radio.available()) {
-      uint8_t len = radio.getDynamicPayloadSize();
-      if (len > 32) { radio.flush_rx(); continue; }
-      radio.read(rxBuf, len);
+    unsigned long nowMs = millis();
 
-      if (stage == 1 && len >= 22 && rxBuf[1] == UNIFYING_FRAME_PAIRING && rxBuf[2] == 0x01) {
-        // Step 1 Received: K400 Plus accepted assigned working address -> switch pipe!
-        memcpy(&keyMaterial[0], &rxBuf[3], 4);
-        configureRadioForUnifying(newAddr, UNIFYING_CHANNELS[0]);
+    // Stage 1: sweep all 24 Unifying channels continuously
+    if (stage == 1 && (nowMs - lastHopMs >= 45)) {
+      chIdx = (chIdx + 1) % 24;
+      curCh = UNIFYING_CHANNELS[chIdx];
+      radio.setChannel(curCh);
+      lastHopMs = nowMs;
+    }
 
-        // Pre-load Step 2 Auto-ACK Response with Dongle Nonce
-        memset(ackBuf, 0, sizeof(ackBuf));
-        ackBuf[0] = 0x01;
-        ackBuf[1] = 0x1F;
-        ackBuf[2] = 0x02;
-        memcpy(&ackBuf[3], dongleNonce, 4);
-        unifyingSetChecksum(ackBuf, 22);
-        radio.writeAckPayload(1, ackBuf, 22);
-        stage = 2;
-      } else if (stage == 2 && len >= 22 && rxBuf[1] == UNIFYING_FRAME_PAIRING && rxBuf[2] == 0x02) {
-        // Step 2 Received: Device nonce + serial
-        memcpy(&keyMaterial[4], &rxBuf[3], 8);
-        memcpy(&keyMaterial[12], dongleNonce, 4);
-
-        memset(ackBuf, 0, sizeof(ackBuf));
-        ackBuf[0] = 0x01;
-        ackBuf[1] = 0x1F;
-        ackBuf[2] = 0x03;
-        unifyingSetChecksum(ackBuf, 10);
-        radio.writeAckPayload(1, ackBuf, 10);
-        stage = 3;
-      } else if (stage == 3 && len >= 10 && rxBuf[1] == UNIFYING_FRAME_PAIRING && rxBuf[2] == 0x03) {
-        // Step 3 Complete: Derive 16-byte AES-128 link key & persist to NVS Flash
-        memcpy(pairedDev.rfAddr, newAddr, 5);
-        deriveUnifyingAesKey(keyMaterial, pairedDev.aesKey);
-        pairedDev.valid = true;
-        pairedDev.lastChannel = 0;
-        savePairedDeviceToNvs();
-        return true;
+    // Stage 2: hold matched channel for 1200ms while waiting for 40 01 keep-alive & 5F 02.
+    // Sweep after 1200ms; fall back to Stage 1 after 5s if still silent.
+    if (stage == 2) {
+      unsigned long stageAgeMs = nowMs - stageStartMs;
+      if (stageAgeMs > 5000) {
+        Serial.println("[PAIR] No 40 01 / 5F 02 after 5s -> resuming Stage 1 sweep...");
+        stage = 1;
+        gotKeepAlive4001 = false;
+        stageStartMs = nowMs;
+        lastHopMs = nowMs;
+        openPairingPipesDualAck(UNIFYING_PAIRING_ADDR, stage1AckBuf, 22,
+                                UNIFYING_PAIRING_ADDR_LSB, stage1AckBuf, 22, curCh);
+      } else if (stageAgeMs > 1200 && (nowMs - lastHopMs >= 45)) {
+        chIdx = (chIdx + 1) % 24;
+        curCh = UNIFYING_CHANNELS[chIdx];
+        radio.setChannel(curCh);
+        lastHopMs = nowMs;
       }
     }
-    vTaskDelay(1);
+
+    if (nowMs - lastBeatMs >= 5000) {
+      unsigned long elapsedS = (nowMs - startMs) / 1000;
+      Serial.printf("[PAIR] Still listening (%lus/25s, stage=%u, ch=%u, raw_rx=%lu, ka4001=%d)\\n",
+                    elapsedS, stage, curCh, rxCount, gotKeepAlive4001 ? 1 : 0);
+      lastBeatMs = nowMs;
+    }
+
+    uint8_t pipeNum = 0;
+    if (radio.available(&pipeNum)) {
+      uint8_t len = radio.getDynamicPayloadSize();
+      if (len == 0 || len > 32) {
+        radio.flush_rx();
+        continue;
+      }
+      radio.read(rxBuf, len);
+      rxCount++;
+      lastHopMs = nowMs;
+
+      if (stage == 1 && len >= 22 && rxBuf[1] == UNIFYING_FRAME_PAIRING && rxBuf[2] == 0x01) {
+        // Mirror device's rxBuf[0] and proposed 5-byte address rxBuf[3..7] into 1F 01 ACK payload!
+        // Keep Pipe 1 open on UNIFYING_PAIRING_ADDR_LSB so the K400+ can fetch 1F 01 via 40 01 keep-alive,
+        // while simultaneously opening Pipe 0 on newAddrLsb to catch 5F 02 immediately!
+        matchedChIdx = chIdx;
+        for (int i = 0; i < 5; i++) {
+          newAddr[i]    = rxBuf[3 + i];
+          newAddrLsb[i] = rxBuf[7 - i];
+        }
+        stage1AckBuf[0] = rxBuf[0];
+        memcpy(&stage1AckBuf[3], newAddr, 5);
+        unifyingSetChecksum(stage1AckBuf, 22);
+        memcpy(&keyMaterial[0], &rxBuf[3], 4);
+
+        openPairingPipesDualAck(newAddrLsb, stage2AckBuf, 22,
+                                UNIFYING_PAIRING_ADDR_LSB, stage1AckBuf, 22, curCh);
+        stage = 2;
+        gotKeepAlive4001 = false;
+        stageStartMs = millis();
+
+        Serial.printf("[RX #%lu ch=%u pipe=%u len=%u] ", rxCount, curCh, pipeNum, len);
+        for (uint8_t i = 0; i < len; i++) Serial.printf("%02X ", rxBuf[i]);
+        Serial.println();
+        Serial.printf("[PAIR] Got 5F 01 on ch=%u! Pipe1=PAIRING(serves 1F 01 on 40 01), Pipe0=newAddr(%02X:%02X:%02X:%02X:%02X)\\n",
+                      curCh, newAddr[0], newAddr[1], newAddr[2], newAddr[3], newAddr[4]);
+        printHexLine("TX-ACK1", stage1AckBuf, 22);
+      } else if (stage == 2 && rxBuf[1] == UNIFYING_FRAME_KEEPALIVE && rxBuf[2] == 0x01) {
+        // K400+ just polled BB:0A:DC:A5:75 with 40 01 -> NRF24 just sent stage1AckBuf (1F 01)!
+        // Reload both pipes right away in case it sends another 40 01 or immediately sends 5F 02.
+        gotKeepAlive4001 = true;
+        stageStartMs = millis();
+        queueDualPipeAck(stage2AckBuf, 22, stage1AckBuf, 22);
+
+        Serial.printf("[RX #%lu ch=%u pipe=%u len=%u] ", rxCount, curCh, pipeNum, len);
+        for (uint8_t i = 0; i < len; i++) Serial.printf("%02X ", rxBuf[i]);
+        Serial.println();
+        Serial.println("[PAIR] Served 1F 01 on 40 01 keep-alive! Waiting for 5F 02 on Pipe0...");
+      } else if (stage == 2 && len >= 22 && rxBuf[1] == UNIFYING_FRAME_PAIRING && rxBuf[2] == 0x02) {
+        // Stage 2 received on newAddrLsb! Keep stage2AckBuf (1F 02) queued for 40 02 keep-alive.
+        matchedChIdx = chIdx;
+        memcpy(&keyMaterial[4], &rxBuf[3], 8);
+        memcpy(&keyMaterial[12], dongleNonce, 4);
+        stage2AckBuf[0] = rxBuf[0];
+        unifyingSetChecksum(stage2AckBuf, 22);
+        queueSinglePipeAck(0, stage2AckBuf, 22);
+        stage = 3;
+        stageStartMs = millis();
+
+        Serial.printf("[RX #%lu ch=%u pipe=%u len=%u] ", rxCount, curCh, pipeNum, len);
+        for (uint8_t i = 0; i < len; i++) Serial.printf("%02X ", rxBuf[i]);
+        Serial.println();
+        Serial.printf("[PAIR] GOT 5F 02 on ch=%u pipe=%u! Queued 1F 02 for 40 02 keep-alive!\\n", curCh, pipeNum);
+        printHexLine("TX-ACK2", stage2AckBuf, 22);
+      } else if (stage == 3 && rxBuf[1] == UNIFYING_FRAME_KEEPALIVE && rxBuf[2] == 0x02) {
+        stageStartMs = millis();
+        queueSinglePipeAck(0, stage2AckBuf, 22);
+
+        Serial.printf("[RX #%lu ch=%u pipe=%u len=%u] ", rxCount, curCh, pipeNum, len);
+        for (uint8_t i = 0; i < len; i++) Serial.printf("%02X ", rxBuf[i]);
+        Serial.println();
+        Serial.println("[PAIR] Served 1F 02 on 40 02 keep-alive! Waiting for 5F 03...");
+      } else if (stage == 3 && rxBuf[1] == UNIFYING_FRAME_PAIRING && rxBuf[2] == 0x03) {
+        stage3AckBuf[0] = rxBuf[0];
+        unifyingSetChecksum(stage3AckBuf, 22);
+        queueSinglePipeAck(0, stage3AckBuf, 22);
+        stage = 4;
+        stageStartMs = millis();
+
+        Serial.printf("[RX #%lu ch=%u pipe=%u len=%u] ", rxCount, curCh, pipeNum, len);
+        for (uint8_t i = 0; i < len; i++) Serial.printf("%02X ", rxBuf[i]);
+        Serial.println();
+        Serial.printf("[PAIR] GOT 5F 03 on ch=%u pipe=%u! Queued 1F 03!\\n", curCh, pipeNum);
+        printHexLine("TX-ACK3", stage3AckBuf, 22);
+      } else if (stage == 4 && ((rxBuf[1] == 0x0F && rxBuf[2] == 0x06) ||
+                                (rxBuf[1] == UNIFYING_FRAME_PAIRING && rxBuf[2] == 0x03 && len == 5) ||
+                                rxBuf[1] == UNIFYING_FRAME_KEEPALIVE ||
+                                rxBuf[1] == UNIFYING_FRAME_ENCRYPTED_KBD ||
+                                rxBuf[1] == UNIFYING_FRAME_MOUSE_12BIT)) {
+        memcpy(pairedDev.rfAddr, newAddrLsb, 5);
+        deriveUnifyingAesKey(keyMaterial, pairedDev.aesKey);
+        pairedDev.valid = true;
+        pairedDev.lastChannel = matchedChIdx;
+        savePairedDeviceToNvs();
+
+        Serial.printf("[RX #%lu ch=%u pipe=%u len=%u] ", rxCount, curCh, pipeNum, len);
+        for (uint8_t i = 0; i < len; i++) Serial.printf("%02X ", rxBuf[i]);
+        Serial.println();
+        Serial.printf("[PAIR] Stage 4 complete! Paired newAddr=%02X:%02X:%02X:%02X:%02X ch=%u raw_rx=%lu\\n",
+                      newAddr[0], newAddr[1], newAddr[2], newAddr[3], newAddr[4], curCh, rxCount);
+        printHexLine("KEYMAT", keyMaterial, 16);
+        return true;
+      } else {
+        // Always re-arm current ACK payload so we never go silent on unexpected retries
+        if (stage == 1) queueDualPipeAck(stage1AckBuf, 22, stage1AckBuf, 22);
+        else if (stage == 2) queueDualPipeAck(stage2AckBuf, 22, stage1AckBuf, 22);
+        else if (stage == 3) queueSinglePipeAck(0, stage2AckBuf, 22);
+        else if (stage == 4) queueSinglePipeAck(0, stage3AckBuf, 22);
+
+        Serial.printf("[RX #%lu ch=%u pipe=%u len=%u] ", rxCount, curCh, pipeNum, len);
+        for (uint8_t i = 0; i < len; i++) Serial.printf("%02X ", rxBuf[i]);
+        Serial.println();
+      }
+    }
+
+    delayMicroseconds(200);
+    if (++loopTicks >= 50) {
+      loopTicks = 0;
+      vTaskDelay(1);
+    }
+  }
+
+  Serial.printf("[PAIR] Timed out after 25s. Total raw RF packets heard: %lu (ka4001=%d)\\n",
+                rxCount, gotKeepAlive4001 ? 1 : 0);
+  if (rxCount == 0) {
+    Serial.println("[PAIR] Hint: 0 packets heard -> keep K400+ within 30cm, switch OFF->ON (fresh batteries), and double-check 3.3V/10uF cap + antenna clearance.");
+  } else {
+    Serial.println("[PAIR] Hint: Packets were heard! Copy the [RX #...] hex lines above so we can match the exact K400+ handshake.");
   }
   return false;
 }
@@ -1114,10 +1339,29 @@ bool runUnifyingPairingSequence() {
 // =============================================================================
 // 6. CORE 1 REAL-TIME NRF24L01+ UNIFYING RECEIVER & AES-128 DECODER TASK
 // =============================================================================
-void handleUnifyingRfPayload(const uint8_t* buf, uint8_t len) {
-  if (len < 5 || !unifyingVerifyChecksum(buf, len)) return;
-
+void handleUnifyingRfPayload(const uint8_t* buf, uint8_t len, uint8_t rfCh) {
+  if (len < 2) return;
+  bool csumOk = unifyingVerifyChecksum(buf, len);
   uint8_t frameType = buf[1];
+  static unsigned long lastKaLogMs = 0;
+
+  // Print every live frame (throttle 0x40 keep-alives to once per 2s so Serial stays readable)
+  if (frameType == UNIFYING_FRAME_KEEPALIVE) {
+    if (millis() - lastKaLogMs >= 2000) {
+      lastKaLogMs = millis();
+      Serial.printf("[LIVE-KA ch=%u len=%u csum=%d] ", rfCh, len, csumOk ? 1 : 0);
+      for (uint8_t i = 0; i < len; i++) Serial.printf("%02X ", buf[i]);
+      Serial.println();
+    }
+    return;
+  }
+
+  Serial.printf("[LIVE ch=%u type=0x%02X len=%u csum=%d] ", rfCh, frameType, len, csumOk ? 1 : 0);
+  for (uint8_t i = 0; i < len; i++) Serial.printf("%02X ", buf[i]);
+  Serial.println();
+
+  if (len < 5 || !csumOk) return;
+
   HidBridgePacket pkt = {};
 
   if (frameType == UNIFYING_FRAME_ENCRYPTED_KBD && len == 22) {
@@ -1125,6 +1369,8 @@ void handleUnifyingRfPayload(const uint8_t* buf, uint8_t len) {
     pkt.reportId = REPORT_ID_KEYBOARD;
     pkt.length   = 8;
     if (decryptUnifyingKeyboardFrame(pairedDev.aesKey, buf, pkt.payload)) {
+      Serial.printf("[HID-KBD] mod=0x%02X k1=0x%02X k2=0x%02X (ble=%d)\\n",
+                    pkt.payload[0], pkt.payload[2], pkt.payload[3], bleConnected ? 1 : 0);
       xQueueSend(hidPacketQueue, &pkt, 0);
     }
   } else if (frameType == UNIFYING_FRAME_MOUSE_12BIT && len >= 10) {
@@ -1142,6 +1388,8 @@ void handleUnifyingRfPayload(const uint8_t* buf, uint8_t len) {
     pkt.payload[1] = static_cast<uint8_t>(clampHidAxis(rawDx * TRACKPAD_SPEED_SCALE));
     pkt.payload[2] = static_cast<uint8_t>(clampHidAxis(rawDy * TRACKPAD_SPEED_SCALE));
     pkt.payload[3] = static_cast<uint8_t>(clampHidAxis(rawWheel * TRACKPAD_SCROLL_SCALE));
+    Serial.printf("[HID-MOUSE] btn=0x%02X dx=%d dy=%d wh=%d (ble=%d)\\n",
+                  buttons, rawDx, rawDy, rawWheel, bleConnected ? 1 : 0);
     xQueueSend(hidPacketQueue, &pkt, 0);
   } else if (frameType == UNIFYING_FRAME_MULTIMEDIA && len >= 10) {
     // 0xC3: 16-bit Consumer Media Control (Volume Up/Down, Mute, Home, Back)
@@ -1149,6 +1397,7 @@ void handleUnifyingRfPayload(const uint8_t* buf, uint8_t len) {
     pkt.length     = 2;
     pkt.payload[0] = buf[2];
     pkt.payload[1] = buf[3];
+    Serial.printf("[HID-MEDIA] usage=0x%02X%02X (ble=%d)\\n", buf[3], buf[2], bleConnected ? 1 : 0);
     xQueueSend(hidPacketQueue, &pkt, 0);
   }
 }
@@ -1170,6 +1419,7 @@ void nrf24ReceiverTaskCore1(void* pvParameters) {
 
   nrfRadioReady = true;
   Serial.println("[NRF24] OK: NRF24L01+ detected over FSPI!");
+  printRadioDiagnostics("NRF24");
   setStatusLed(bleConnected ? 0 : 0, bleConnected ? RGB_MAX_BRIGHTNESS : 8, bleConnected ? 4 : RGB_MAX_BRIGHTNESS);
 
   pinMode(NRF_IRQ_GPIO, INPUT_PULLUP);
@@ -1177,11 +1427,15 @@ void nrf24ReceiverTaskCore1(void* pvParameters) {
 
   if (pairedDev.valid) {
     configureRadioForUnifying(pairedDev.rfAddr, UNIFYING_CHANNELS[pairedDev.lastChannel]);
-    Serial.println("[NRF24] Loaded paired K400+ key from NVS flash.");
+    Serial.printf("[NRF24] Loaded paired K400+ from NVS: rfAddr(LSB)=%02X:%02X:%02X:%02X:%02X ch=%u\\n",
+                  pairedDev.rfAddr[0], pairedDev.rfAddr[1], pairedDev.rfAddr[2],
+                  pairedDev.rfAddr[3], pairedDev.rfAddr[4], UNIFYING_CHANNELS[pairedDev.lastChannel]);
   }
 
   uint8_t rxBuf[32];
   unsigned long lastRxMs = millis();
+  unsigned long lastLiveBeatMs = millis();
+  unsigned long liveRxTotal = 0;
 
   while (true) {
     if (pairingModeReq) {
@@ -1190,9 +1444,15 @@ void nrf24ReceiverTaskCore1(void* pvParameters) {
       if (runUnifyingPairingSequence()) {
         configureRadioForUnifying(pairedDev.rfAddr, UNIFYING_CHANNELS[pairedDev.lastChannel]);
         setStatusLed(0, RGB_MAX_BRIGHTNESS, 4);
-        Serial.println("[PAIR] SUCCESS! K400+ paired & AES-128 key saved to NVS.");
+        liveRxTotal = 0;
+        lastRxMs = millis();
+        lastLiveBeatMs = millis();
+        Serial.printf("[PAIR] SUCCESS! Listening live on rfAddr(LSB)=%02X:%02X:%02X:%02X:%02X ch=%u\\n",
+                      pairedDev.rfAddr[0], pairedDev.rfAddr[1], pairedDev.rfAddr[2],
+                      pairedDev.rfAddr[3], pairedDev.rfAddr[4], UNIFYING_CHANNELS[pairedDev.lastChannel]);
+        Serial.println("[LIVE] Type keys, swipe the trackpad, or press Volume Up — raw RF packets will print below...");
       } else {
-        Serial.println("[PAIR] Timed out (no K400+ pairing packet heard). Hold B for 2s to try again.");
+        Serial.println("[PAIR] Hold B for 2s to try again.");
         setStatusLed(0, bleConnected ? RGB_MAX_BRIGHTNESS : 8, bleConnected ? 4 : RGB_MAX_BRIGHTNESS);
       }
     }
@@ -1202,16 +1462,23 @@ void nrf24ReceiverTaskCore1(void* pvParameters) {
       if (xSemaphoreTake(nrfIrqSem, pdMS_TO_TICKS(4)) == pdTRUE || radio.available()) {
         while (radio.available()) {
           uint8_t len = radio.getDynamicPayloadSize();
-          if (len > 32) { radio.flush_rx(); break; }
+          if (len == 0 || len > 32) { radio.flush_rx(); break; }
           radio.read(rxBuf, len);
           lastRxMs = millis();
-          handleUnifyingRfPayload(rxBuf, len);
+          liveRxTotal++;
+          handleUnifyingRfPayload(rxBuf, len, UNIFYING_CHANNELS[pairedDev.lastChannel]);
         }
       } else if (millis() - lastRxMs > 120) {
         // Follow K400 Plus if it hopped to a cleaner 2.4 GHz channel
         pairedDev.lastChannel = (pairedDev.lastChannel + 1) % 24;
         radio.setChannel(UNIFYING_CHANNELS[pairedDev.lastChannel]);
         lastRxMs = millis();
+      }
+
+      if (millis() - lastLiveBeatMs >= 5000) {
+        lastLiveBeatMs = millis();
+        Serial.printf("[LIVE-STAT] total_rx=%lu cur_ch=%u ble=%d\\n",
+                      liveRxTotal, UNIFYING_CHANNELS[pairedDev.lastChannel], bleConnected ? 1 : 0);
       }
     } else {
       vTaskDelay(pdMS_TO_TICKS(20));

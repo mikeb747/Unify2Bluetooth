@@ -15,6 +15,7 @@ export const FirmwareExporter: React.FC<FirmwareExporterProps> = ({
   const files = generateFirmwareFiles(config);
   const [activeFilename, setActiveFilename] = useState<string>(files[0].filename);
   const [copiedFile, setCopiedFile] = useState<string | null>(null);
+  const [downloadedAll, setDownloadedAll] = useState<boolean>(false);
 
   const isNrf52 = config.topology === 'nrf52840_single_chip';
   const isNrf24 = config.topology === 'nrf24_rf_emulator';
@@ -41,7 +42,17 @@ export const FirmwareExporter: React.FC<FirmwareExporterProps> = ({
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleDownloadAll = () => {
+    files.forEach((file, index) => {
+      setTimeout(() => {
+        handleDownloadFile(file.filename, file.content);
+      }, index * 180);
+    });
+    setDownloadedAll(true);
+    setTimeout(() => setDownloadedAll(false), 2500);
   };
 
   const buildChecklistMatrix = isNrf52
@@ -246,20 +257,6 @@ export const FirmwareExporter: React.FC<FirmwareExporterProps> = ({
               nRF52840 Zephyr (main.c)
             </button>
           </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {files.map((f) => (
-              <button
-                key={f.filename}
-                type="button"
-                onClick={() => handleDownloadFile(f.filename, f.content)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
-              >
-                <Download className="w-3.5 h-3.5 text-cyan-400" />
-                {f.filename}
-              </button>
-            ))}
-          </div>
         </div>
       </div>
 
@@ -307,11 +304,20 @@ export const FirmwareExporter: React.FC<FirmwareExporterProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => handleDownloadFile(activeFile.filename, activeFile.content)}
+                onClick={handleDownloadAll}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-cyan-500 hover:bg-cyan-400 text-slate-950 rounded-md transition-colors whitespace-nowrap shrink-0"
               >
-                <Download className="w-3.5 h-3.5" />
-                Download
+                {downloadedAll ? (
+                  <>
+                    <Check className="w-3.5 h-3.5" />
+                    Downloaded {files.length} Files
+                  </>
+                ) : (
+                  <>
+                    <Download className="w-3.5 h-3.5" />
+                    Download All
+                  </>
+                )}
               </button>
             </div>
           </div>
