@@ -8,6 +8,8 @@ import { BridgeConfig, DEFAULT_BRIDGE_CONFIG } from './data/s3ZeroHardware';
 import { WiringStudio } from './components/WiringStudio';
 import { K400HidLab } from './components/K400HidLab';
 import { FirmwareExporter } from './components/FirmwareExporter';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { ArrowRight, Cpu, Layers, Radio, Zap } from 'lucide-react';
 
 const STORAGE_KEY = 'unifying_ble_bridge_config_v4';
@@ -80,6 +82,10 @@ export default function App() {
             Firmware Generator
           </a>
         </nav>
+
+        <div className="flex items-center gap-3 shrink-0">
+          <PWAInstallButton />
+        </div>
       </header>
 
       {/* Main Content Container */}
@@ -418,6 +424,7 @@ export default function App() {
           </div>
         </div>
       </footer>
+      <OfflineIndicator />
     </div>
   );
 }

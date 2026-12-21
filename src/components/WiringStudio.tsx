@@ -2181,7 +2181,7 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
                 {isNrf24 && (
                   <div className="rounded-lg overflow-hidden border border-slate-800 bg-slate-950 p-1.5 space-y-1">
                     <img
-                      src="/assets/aistudio/Screenshot_20261211-002144_8c9ab9e2.png"
+                      src={`${import.meta.env.BASE_URL}assets/aistudio/Screenshot_20261211-002144_8c9ab9e2.png`}
                       alt="DKJNA NRF24L01+ 2.4GHz Wireless Transceiver Module"
                       referrerPolicy="no-referrer"
                       className="w-full h-32 object-cover object-center rounded"
@@ -2193,7 +2193,7 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
                 )}
                 <div className="rounded-lg overflow-hidden border border-slate-800 bg-slate-950 p-1.5 space-y-1">
                   <img
-                    src="/assets/aistudio/image_d3230a56.png"
+                    src={`${import.meta.env.BASE_URL}assets/aistudio/image_d3230a56.png`}
                     alt="diybits ESP32-S3-Zero ESP32-S3FH4R2 Front and Back Pinout Reference"
                     referrerPolicy="no-referrer"
                     className="w-full h-32 object-contain rounded"

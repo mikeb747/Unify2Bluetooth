@@ -321,6 +321,10 @@ static inline bool nrf52_ecb_decrypt_unifying_kbd(
     /* Hardware AES-128 completes in ~5 us */
   }
 
+  if ((frame22[9] ^ ecb_data.ciphertext[7]) != 0xC9) {
+    return false;
+  }
+
   out_hid_kbd8[0] = frame22[2] ^ ecb_data.ciphertext[0];
   out_hid_kbd8[1] = 0x00;
   for (int i = 0; i < 6; i++) {
@@ -765,37 +769,52 @@ static inline void unifyingSetChecksum(uint8_t* buf, size_t len) {
 }
 
 /**
- * Derive the 16-byte Logitech Unifying AES-128 link key from the 16-byte pairing
- * key-material array (known_material) exchanged in Pairing Steps 1..3.
- * Follows the official Lekensteyn / Logitech Unifying byte-permutation schedule.
+ * Derive the 16-byte Logitech Unifying AES-128 link key from the 5 pairing fields:
+ *   proto[0..3]  : base_address (first 4 bytes of assigned RF address in MSB/natural order)
+ *   proto[4..5]  : device_product_id (big-endian, e.g. 0x404D for K400 Plus from 5F 01 bytes 9..10)
+ *   proto[6..7]  : receiver_product_id (big-endian, 0x8808 from 1F 01 bytes 9..10)
+ *   proto[8..11] : device_crypto (big-endian, from 5F 02 bytes 3..6)
+ *   proto[12..15]: receiver_crypto (big-endian, dongleNonce 0x1A2B3C4D from 1F 02 bytes 3..6)
+ * Reference: decrazyo/unifying (GPL-3.0).
  */
-static inline void deriveUnifyingAesKey(const uint8_t rawMaterial[16], uint8_t outKey[16]) {
-  uint8_t tmp[16];
-  memcpy(tmp, rawMaterial, 16);
+static const uint8_t UNIFYING_AES_KEY_INDEX[16] = {
+  0x07, 0x01, 0x00, 0x03, 0x0A, 0x02, 0x09, 0x0E,
+  0x08, 0x06, 0x0C, 0x05, 0x0D, 0x0F, 0x04, 0x0B
+};
 
-  // Logitech Unifying AES key derivation permutation
-  outKey[0]  = tmp[1];
-  outKey[1]  = tmp[2];
-  outKey[2]  = tmp[3];
-  outKey[3]  = tmp[4];
-  outKey[4]  = tmp[5];
-  outKey[5]  = tmp[6];
-  outKey[6]  = tmp[7];
-  outKey[7]  = tmp[8];
-  outKey[8]  = tmp[9];
-  outKey[9]  = tmp[10];
-  outKey[10] = tmp[11];
-  outKey[11] = tmp[12];
-  outKey[12] = tmp[13];
-  outKey[13] = tmp[14];
-  outKey[14] = tmp[15];
-  outKey[15] = tmp[0];
+static const uint8_t UNIFYING_AES_KEY_BITMASK[16] = {
+  0xFF, 0x00, 0xFF, 0xFF, 0xFF, 0x00, 0xAA, 0xFF,
+  0xFF, 0xFF, 0x00, 0xFF, 0xFF, 0xAA, 0xFF, 0xFF
+};
 
-  // Invert nibble-masked positions per Lekensteyn key schedule
-  outKey[2]  ^= 0xFF;
-  outKey[5]  ^= 0xFF;
-  outKey[9]  ^= 0xFF;
-  outKey[12] ^= 0xFF;
+static inline void deriveUnifyingAesKey(
+  const uint8_t baseAddress[4],
+  uint16_t devicePid,
+  uint16_t receiverPid,
+  uint32_t deviceCrypto,
+  uint32_t receiverCrypto,
+  uint8_t outKey[16]
+) {
+  uint8_t proto[16];
+  memcpy(&proto[0], baseAddress, 4);
+  proto[4]  = static_cast<uint8_t>(devicePid >> 8);
+  proto[5]  = static_cast<uint8_t>(devicePid & 0xFF);
+  proto[6]  = static_cast<uint8_t>(receiverPid >> 8);
+  proto[7]  = static_cast<uint8_t>(receiverPid & 0xFF);
+  proto[8]  = static_cast<uint8_t>(deviceCrypto >> 24);
+  proto[9]  = static_cast<uint8_t>(deviceCrypto >> 16);
+  proto[10] = static_cast<uint8_t>(deviceCrypto >> 8);
+  proto[11] = static_cast<uint8_t>(deviceCrypto & 0xFF);
+  proto[12] = static_cast<uint8_t>(receiverCrypto >> 24);
+  proto[13] = static_cast<uint8_t>(receiverCrypto >> 16);
+  proto[14] = static_cast<uint8_t>(receiverCrypto >> 8);
+  proto[15] = static_cast<uint8_t>(receiverCrypto & 0xFF);
+
+  for (int i = 0; i < 16; i++) {
+    outKey[i] = static_cast<uint8_t>(
+      ~(proto[UNIFYING_AES_KEY_INDEX[i]] ^ UNIFYING_AES_KEY_BITMASK[i])
+    );
+  }
 }
 
 /**
@@ -805,9 +824,9 @@ static inline void deriveUnifyingAesKey(const uint8_t rawMaterial[16], uint8_t o
  * 0xD3 Frame Layout:
  *   buf[0]     : Device Index
  *   buf[1]     : 0xD3 (Encrypted Keyboard)
- *   buf[2..9]  : 8-byte AES-CTR ciphertext (decrypts to [Mod, 0x00, K1..K6])
+ *   buf[2..9]  : 8-byte AES-CTR ciphertext (decrypts to [Mod, K1..K6, 0xC9])
  *   buf[10..13]: 4-byte Big-Endian AES Counter (nonce)
- *   buf[14..20]: Reserved / Auth tag bytes
+ *   buf[14..20]: Reserved / Padding bytes
  *   buf[21]    : Checksum
  */
 static inline bool decryptUnifyingKeyboardFrame(
@@ -817,7 +836,7 @@ static inline bool decryptUnifyingKeyboardFrame(
 ) {
   if (!unifyingVerifyChecksum(frame22, 22)) return false;
 
-  // Construct Logitech Unifying 16-byte Little-Endian Counter Block ("little_known")
+  // Construct Logitech Unifying 16-byte Counter Block ("little_known")
   uint8_t ctrBlock[16] = {
     0x04, 0x14, 0x1D, 0x1F, 0x27, 0x28, 0x0D,
     frame22[10], frame22[11], frame22[12], frame22[13],
@@ -831,8 +850,11 @@ static inline bool decryptUnifyingKeyboardFrame(
   mbedtls_aes_crypt_ecb(&aes, MBEDTLS_AES_ENCRYPT, ctrBlock, keystream);
   mbedtls_aes_free(&aes);
 
-  // XOR ciphertext bytes 2..9 with first 8 keystream bytes
-  // Byte 0 of decrypted payload is modifier byte, bytes 1..6 are 6KRO keys
+  // Verify 8th decrypted plaintext byte == 0xC9 check flag
+  uint8_t checkFlag = frame22[9] ^ keystream[7];
+  if (checkFlag != 0xC9) return false;
+
+  // Plaintext layout is [modifiers][6 keycodes][0xC9] -> map to 8-byte USB/BLE HID report
   outHidKbd8[0] = frame22[2] ^ keystream[0]; // Modifier mask
   outHidKbd8[1] = 0x00;                      // Standard HID reserved byte
   for (int i = 0; i < 6; i++) {
@@ -1038,7 +1060,8 @@ void configureRadioForUnifying(const uint8_t addr[5], uint8_t rfChannel) {
   radio.enableAckPayload();
   radio.setPALevel(RF24_PA_HIGH); // -6 dBm gives reliable ACK link to nearby K400+
   radio.setChannel(rfChannel);
-  radio.openReadingPipe(1, addr);
+  radio.closeReadingPipe(1);
+  radio.openReadingPipe(0, addr); // Same pipe index used during pairing
   radio.flush_rx();
   radio.flush_tx(); // Clear any stale pairing ACK payloads
   radio.startListening();
@@ -1112,14 +1135,16 @@ void queueDualPipeAck(const uint8_t* pipe0Ack, uint8_t pipe0Len,
 
 bool runUnifyingPairingSequence() {
   setStatusLed(RGB_MAX_BRIGHTNESS, 0, RGB_MAX_BRIGHTNESS); // Magenta = Pairing Mode
-  uint8_t newAddr[5]       = { 0xE7, 0xA4, 0x3C, 0x71, 0x01 }; // Updated from 5F 01 rxBuf[3..7]
-  uint8_t newAddrLsb[5]    = { 0x01, 0x71, 0x3C, 0xA4, 0xE7 }; // Reversed for TMRh20 RF24 pipe
-  uint8_t dongleNonce[4]   = { 0x1A, 0x2B, 0x3C, 0x4D };
-  uint8_t keyMaterial[16]  = {};
-  uint8_t rxBuf[32]        = {};
-  uint8_t stage1AckBuf[22] = {};
-  uint8_t stage2AckBuf[22] = {};
-  uint8_t stage3AckBuf[22] = {};
+  uint8_t newAddr[5]             = { 0xE7, 0xA4, 0x3C, 0x71, 0x01 }; // MSB/natural order (updated from 5F 01)
+  uint8_t newAddrLsb[5]          = { 0x01, 0x71, 0x3C, 0xA4, 0xE7 }; // Reversed solely for TMRh20 RF24 pipe
+  const uint16_t receiverPid     = 0x8808;
+  const uint32_t receiverCrypto  = 0x1A2B3C4DUL;
+  uint16_t devicePid             = 0;
+  uint32_t deviceCrypto          = 0;
+  uint8_t rxBuf[32]              = {};
+  uint8_t stage1AckBuf[22]       = {};
+  uint8_t stage2AckBuf[22]       = {};
+  uint8_t stage3AckBuf[22]       = {};
 
   // Pre-build Step 1/2/3 ACK payloads up front so transitions take microseconds
   stage1AckBuf[0]  = 0x00;
@@ -1127,8 +1152,8 @@ bool runUnifyingPairingSequence() {
   stage1AckBuf[2]  = 0x01;
   memcpy(&stage1AckBuf[3], newAddr, 5);
   stage1AckBuf[8]  = 0x08;
-  stage1AckBuf[9]  = 0x88;
-  stage1AckBuf[10] = 0x08;
+  stage1AckBuf[9]  = static_cast<uint8_t>(receiverPid >> 8);
+  stage1AckBuf[10] = static_cast<uint8_t>(receiverPid & 0xFF);
   stage1AckBuf[11] = 0x04;
   stage1AckBuf[12] = 0x01;
   stage1AckBuf[13] = 0x01;
@@ -1138,7 +1163,10 @@ bool runUnifyingPairingSequence() {
   stage2AckBuf[0] = 0x00;
   stage2AckBuf[1] = 0x1F;
   stage2AckBuf[2] = 0x02;
-  memcpy(&stage2AckBuf[3], dongleNonce, 4);
+  stage2AckBuf[3] = static_cast<uint8_t>(receiverCrypto >> 24);
+  stage2AckBuf[4] = static_cast<uint8_t>(receiverCrypto >> 16);
+  stage2AckBuf[5] = static_cast<uint8_t>(receiverCrypto >> 8);
+  stage2AckBuf[6] = static_cast<uint8_t>(receiverCrypto & 0xFF);
   unifyingSetChecksum(stage2AckBuf, 22);
 
   stage3AckBuf[0] = 0x00;
@@ -1227,7 +1255,7 @@ bool runUnifyingPairingSequence() {
         stage1AckBuf[0] = rxBuf[0];
         memcpy(&stage1AckBuf[3], newAddr, 5);
         unifyingSetChecksum(stage1AckBuf, 22);
-        memcpy(&keyMaterial[0], &rxBuf[3], 4);
+        devicePid = (static_cast<uint16_t>(rxBuf[9]) << 8) | rxBuf[10];
 
         openPairingPipesDualAck(newAddrLsb, stage2AckBuf, 22,
                                 UNIFYING_PAIRING_ADDR_LSB, stage1AckBuf, 22, curCh);
@@ -1238,8 +1266,8 @@ bool runUnifyingPairingSequence() {
         Serial.printf("[RX #%lu ch=%u pipe=%u len=%u] ", rxCount, curCh, pipeNum, len);
         for (uint8_t i = 0; i < len; i++) Serial.printf("%02X ", rxBuf[i]);
         Serial.println();
-        Serial.printf("[PAIR] Got 5F 01 on ch=%u! Pipe1=PAIRING(serves 1F 01 on 40 01), Pipe0=newAddr(%02X:%02X:%02X:%02X:%02X)\\n",
-                      curCh, newAddr[0], newAddr[1], newAddr[2], newAddr[3], newAddr[4]);
+        Serial.printf("[PAIR] Got 5F 01 on ch=%u (devPid=0x%04X)! Pipe1=PAIRING, Pipe0=newAddr(%02X:%02X:%02X:%02X:%02X)\\n",
+                      curCh, devicePid, newAddr[0], newAddr[1], newAddr[2], newAddr[3], newAddr[4]);
         printHexLine("TX-ACK1", stage1AckBuf, 22);
       } else if (stage == 2 && rxBuf[1] == UNIFYING_FRAME_KEEPALIVE && rxBuf[2] == 0x01) {
         // K400+ just polled BB:0A:DC:A5:75 with 40 01 -> NRF24 just sent stage1AckBuf (1F 01)!
@@ -1253,10 +1281,12 @@ bool runUnifyingPairingSequence() {
         Serial.println();
         Serial.println("[PAIR] Served 1F 01 on 40 01 keep-alive! Waiting for 5F 02 on Pipe0...");
       } else if (stage == 2 && len >= 22 && rxBuf[1] == UNIFYING_FRAME_PAIRING && rxBuf[2] == 0x02) {
-        // Stage 2 received on newAddrLsb! Keep stage2AckBuf (1F 02) queued for 40 02 keep-alive.
+        // Stage 2 received on newAddrLsb! Capture big-endian deviceCrypto from rxBuf[3..6].
         matchedChIdx = chIdx;
-        memcpy(&keyMaterial[4], &rxBuf[3], 8);
-        memcpy(&keyMaterial[12], dongleNonce, 4);
+        deviceCrypto = (static_cast<uint32_t>(rxBuf[3]) << 24) |
+                       (static_cast<uint32_t>(rxBuf[4]) << 16) |
+                       (static_cast<uint32_t>(rxBuf[5]) << 8)  |
+                       static_cast<uint32_t>(rxBuf[6]);
         stage2AckBuf[0] = rxBuf[0];
         unifyingSetChecksum(stage2AckBuf, 22);
         queueSinglePipeAck(0, stage2AckBuf, 22);
@@ -1266,7 +1296,8 @@ bool runUnifyingPairingSequence() {
         Serial.printf("[RX #%lu ch=%u pipe=%u len=%u] ", rxCount, curCh, pipeNum, len);
         for (uint8_t i = 0; i < len; i++) Serial.printf("%02X ", rxBuf[i]);
         Serial.println();
-        Serial.printf("[PAIR] GOT 5F 02 on ch=%u pipe=%u! Queued 1F 02 for 40 02 keep-alive!\\n", curCh, pipeNum);
+        Serial.printf("[PAIR] GOT 5F 02 on ch=%u pipe=%u (devCrypto=0x%08lX)! Queued 1F 02 for 40 02 keep-alive!\\n",
+                      curCh, pipeNum, static_cast<unsigned long>(deviceCrypto));
         printHexLine("TX-ACK2", stage2AckBuf, 22);
       } else if (stage == 3 && rxBuf[1] == UNIFYING_FRAME_KEEPALIVE && rxBuf[2] == 0x02) {
         stageStartMs = millis();
@@ -1294,7 +1325,14 @@ bool runUnifyingPairingSequence() {
                                 rxBuf[1] == UNIFYING_FRAME_ENCRYPTED_KBD ||
                                 rxBuf[1] == UNIFYING_FRAME_MOUSE_12BIT)) {
         memcpy(pairedDev.rfAddr, newAddrLsb, 5);
-        deriveUnifyingAesKey(keyMaterial, pairedDev.aesKey);
+        deriveUnifyingAesKey(
+          newAddr,
+          devicePid,
+          receiverPid,
+          deviceCrypto,
+          receiverCrypto,
+          pairedDev.aesKey
+        );
         pairedDev.valid = true;
         pairedDev.lastChannel = matchedChIdx;
         savePairedDeviceToNvs();
@@ -1302,9 +1340,10 @@ bool runUnifyingPairingSequence() {
         Serial.printf("[RX #%lu ch=%u pipe=%u len=%u] ", rxCount, curCh, pipeNum, len);
         for (uint8_t i = 0; i < len; i++) Serial.printf("%02X ", rxBuf[i]);
         Serial.println();
-        Serial.printf("[PAIR] Stage 4 complete! Paired newAddr=%02X:%02X:%02X:%02X:%02X ch=%u raw_rx=%lu\\n",
-                      newAddr[0], newAddr[1], newAddr[2], newAddr[3], newAddr[4], curCh, rxCount);
-        printHexLine("KEYMAT", keyMaterial, 16);
+        Serial.printf("[PAIR] Stage 4 complete! newAddr=%02X:%02X:%02X:%02X:%02X devPid=0x%04X devCrypto=0x%08lX ch=%u\\n",
+                      newAddr[0], newAddr[1], newAddr[2], newAddr[3], newAddr[4],
+                      devicePid, static_cast<unsigned long>(deviceCrypto), curCh);
+        printHexLine("AESKEY", pairedDev.aesKey, 16);
         return true;
       } else {
         // Always re-arm current ACK payload so we never go silent on unexpected retries
@@ -1369,9 +1408,11 @@ void handleUnifyingRfPayload(const uint8_t* buf, uint8_t len, uint8_t rfCh) {
     pkt.reportId = REPORT_ID_KEYBOARD;
     pkt.length   = 8;
     if (decryptUnifyingKeyboardFrame(pairedDev.aesKey, buf, pkt.payload)) {
-      Serial.printf("[HID-KBD] mod=0x%02X k1=0x%02X k2=0x%02X (ble=%d)\\n",
+      Serial.printf("[HID-KBD] check=0xC9 OK mod=0x%02X k1=0x%02X k2=0x%02X (ble=%d)\\n",
                     pkt.payload[0], pkt.payload[2], pkt.payload[3], bleConnected ? 1 : 0);
       xQueueSend(hidPacketQueue, &pkt, 0);
+    } else {
+      Serial.println("[HID-KBD] REJECTED: decrypted check byte != 0xC9 (hold B 2s to re-pair with updated key derivation)");
     }
   } else if (frameType == UNIFYING_FRAME_MOUSE_12BIT && len >= 10) {
     // 0xC2: Unencrypted K400 Plus Trackpad (Buttons + 12-bit Signed X/Y + Wheel)
@@ -1436,6 +1477,9 @@ void nrf24ReceiverTaskCore1(void* pvParameters) {
   unsigned long lastRxMs = millis();
   unsigned long lastLiveBeatMs = millis();
   unsigned long liveRxTotal = 0;
+  bool scanningChannels = false;
+  uint8_t scanStep = 0;
+  unsigned long lastScanHopMs = 0;
 
   while (true) {
     if (pairingModeReq) {
@@ -1445,9 +1489,10 @@ void nrf24ReceiverTaskCore1(void* pvParameters) {
         configureRadioForUnifying(pairedDev.rfAddr, UNIFYING_CHANNELS[pairedDev.lastChannel]);
         setStatusLed(0, RGB_MAX_BRIGHTNESS, 4);
         liveRxTotal = 0;
+        scanningChannels = false;
         lastRxMs = millis();
         lastLiveBeatMs = millis();
-        Serial.printf("[PAIR] SUCCESS! Listening live on rfAddr(LSB)=%02X:%02X:%02X:%02X:%02X ch=%u\\n",
+        Serial.printf("[PAIR] SUCCESS! Pinned live on Pipe0 rfAddr(LSB)=%02X:%02X:%02X:%02X:%02X ch=%u\\n",
                       pairedDev.rfAddr[0], pairedDev.rfAddr[1], pairedDev.rfAddr[2],
                       pairedDev.rfAddr[3], pairedDev.rfAddr[4], UNIFYING_CHANNELS[pairedDev.lastChannel]);
         Serial.println("[LIVE] Type keys, swipe the trackpad, or press Volume Up — raw RF packets will print below...");
@@ -1458,26 +1503,41 @@ void nrf24ReceiverTaskCore1(void* pvParameters) {
     }
 
     if (pairedDev.valid) {
-      // Wait for NRF24 IRQ interrupt (up to 4 ms timeout for channel hopping)
-      if (xSemaphoreTake(nrfIrqSem, pdMS_TO_TICKS(4)) == pdTRUE || radio.available()) {
+      // Stay pinned on the paired channel! Only do a rapid 8ms/ch recovery sweep after 15s of silence.
+      if (xSemaphoreTake(nrfIrqSem, pdMS_TO_TICKS(2)) == pdTRUE || radio.available()) {
         while (radio.available()) {
           uint8_t len = radio.getDynamicPayloadSize();
           if (len == 0 || len > 32) { radio.flush_rx(); break; }
           radio.read(rxBuf, len);
           lastRxMs = millis();
           liveRxTotal++;
+          if (scanningChannels) {
+            scanningChannels = false;
+            savePairedDeviceToNvs();
+            Serial.printf("[LIVE] Locked onto active channel ch=%u!\\n",
+                          UNIFYING_CHANNELS[pairedDev.lastChannel]);
+          }
           handleUnifyingRfPayload(rxBuf, len, UNIFYING_CHANNELS[pairedDev.lastChannel]);
         }
-      } else if (millis() - lastRxMs > 120) {
-        // Follow K400 Plus if it hopped to a cleaner 2.4 GHz channel
+      } else if (!scanningChannels && (millis() - lastRxMs > 15000)) {
+        // After 15s of complete silence, run one fast 24-channel sweep (~192ms total)
+        scanningChannels = true;
+        scanStep = 0;
+        lastScanHopMs = millis();
+      } else if (scanningChannels && (millis() - lastScanHopMs >= 8)) {
+        lastScanHopMs = millis();
         pairedDev.lastChannel = (pairedDev.lastChannel + 1) % 24;
         radio.setChannel(UNIFYING_CHANNELS[pairedDev.lastChannel]);
-        lastRxMs = millis();
+        if (++scanStep >= 24) {
+          // Full 24-channel lap complete -> return to pinned channel for another 15s dwell
+          scanningChannels = false;
+          lastRxMs = millis();
+        }
       }
 
       if (millis() - lastLiveBeatMs >= 5000) {
         lastLiveBeatMs = millis();
-        Serial.printf("[LIVE-STAT] total_rx=%lu cur_ch=%u ble=%d\\n",
+        Serial.printf("[LIVE-STAT] total_rx=%lu pinned_ch=%u ble=%d\\n",
                       liveRxTotal, UNIFYING_CHANNELS[pairedDev.lastChannel], bleConnected ? 1 : 0);
       }
     } else {
