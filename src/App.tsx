@@ -4,22 +4,99 @@
  */
 
 import React, { useEffect, useState } from 'react';
-import { BridgeConfig, DEFAULT_BRIDGE_CONFIG } from './data/s3ZeroHardware';
+import {
+  BridgeConfig,
+  DEFAULT_BRIDGE_CONFIG,
+  WiringTopology,
+} from './data/s3ZeroHardware';
 import { WiringStudio } from './components/WiringStudio';
 import { K400HidLab } from './components/K400HidLab';
 import { FirmwareExporter } from './components/FirmwareExporter';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { ArrowRight, Cpu, Layers, Radio, Zap } from 'lucide-react';
+import { Check, Cpu, Layers, Radio, Usb, Zap } from 'lucide-react';
 
 const STORAGE_KEY = 'unifying_ble_bridge_config_v4';
+
+interface HardwareModelMeta {
+  id: WiringTopology;
+  name: string;
+  tagline: string;
+  badge: string;
+  icon: React.ComponentType<{ className?: string }>;
+  summaryTitle: string;
+  description: string;
+  specs: {
+    silicon: { value: string; detail: string };
+    power: { value: string; detail: string };
+    hardware: { value: string; detail: string };
+    bluetooth: { value: string; detail: string };
+  };
+}
+
+const HARDWARE_MODELS: HardwareModelMeta[] = [
+  {
+    id: 'nrf24_rf_emulator',
+    name: 'ESP32-S3-Zero + NRF24L01+',
+    tagline: 'Dongle-less 2.4 GHz · 8 Wires',
+    badge: 'Arduino IDE · ~£10',
+    icon: Radio,
+    summaryTitle: 'Dongle-less ESP32-S3-Zero + NRF24L01+ Bridge',
+    description:
+      'Pairs directly with your Logitech Unifying keyboard or trackpad over 2.4 GHz using an external 8-pin NRF24L01+ radio—no Logitech USB dongle required. The ESP32-S3 decrypts AES-128 keystrokes in hardware and broadcasts a standard Bluetooth 5.0 Composite HID Keyboard, Trackpad, and Media Controller that pairs with any Bluetooth-enabled tablet, phone, laptop, desktop, or smart TV.',
+    specs: {
+      silicon: { value: 'ESP32-S3FH4R2', detail: 'Dual-core 240 MHz · Hardware AES-128' },
+      power: { value: '5V USB-C (~70 mA)', detail: '3.3V LDO feeds NRF24 (+ 10 µF cap)' },
+      hardware: { value: '8 Wires + 10 µF Cap', detail: 'No Logitech USB dongle needed' },
+      bluetooth: { value: 'BLE 5.0 HID (0x1812)', detail: 'Works with Android, iOS, Windows, macOS, Linux' },
+    },
+  },
+  {
+    id: 'usbc_native_otg',
+    name: 'ESP32-S3-Zero USB-C OTG',
+    tagline: 'Powered Y-Splitter · 0 Soldering',
+    badge: 'Plug & Play · 0 Solder',
+    icon: Usb,
+    summaryTitle: 'Zero-Solder ESP32-S3-Zero + Powered USB-C OTG Y-Splitter',
+    description:
+      'Uses your existing Logitech Unifying USB-A receiver with zero soldering. Plug the Unifying dongle and a 5V charger or power bank into a powered USB-C OTG Y-splitter connected to the ESP32-S3-Zero. The Logitech dongle handles 2.4 GHz RF and AES-128 decryption natively over 12 Mbps USB Host, while the ESP32-S3 broadcasts standard Bluetooth 5.0 HID wirelessly to any Bluetooth receiver—nothing plugs into your tablet, phone, or computer.',
+    specs: {
+      silicon: { value: 'ESP32-S3FH4R2', detail: 'Native 12 Mbps Full-Speed USB Host (GPIO 19/20)' },
+      power: { value: '5V Wall / Power Bank', detail: '~88 mA total shared via Y-splitter' },
+      hardware: { value: 'USB-C OTG Y-Splitter', detail: '0 solder joints · Uses Logitech USB dongle' },
+      bluetooth: { value: 'BLE 5.0 HID (0x1812)', detail: '100% wireless to any Bluetooth host' },
+    },
+  },
+  {
+    id: 'nrf52840_single_chip',
+    name: 'SuperMini nRF52840',
+    tagline: 'Single-Chip · 0 External Parts',
+    badge: 'Zephyr UF2 · ~£3.50',
+    icon: Cpu,
+    summaryTitle: 'Single-Chip SuperMini nRF52840 (Zero External Modules)',
+    description:
+      'The smallest, lowest-power build with zero soldering and zero extra modules. Because the Nordic nRF52840 speaks both Logitech Unifying 2.4 GHz Enhanced ShockBurst (ESB) and Bluetooth 5.0 natively on one shared radio via MPSL timeslots, a single USB-C board decrypts your keyboard in hardware (~5 µs) and pairs as a standard Bluetooth 5.0 HID device with any phone, tablet, laptop, or media player—with optional 3.7V LiPo battery support.',
+    specs: {
+      silicon: { value: 'Nordic nRF52840', detail: 'Cortex-M4F · Native ESB + NRF_ECB AES' },
+      power: { value: 'USB-C or LiPo (~12 mA)', detail: 'Onboard B+/B- charger · ~40h on 500 mAh' },
+      hardware: { value: '0 External Modules', detail: '0 solder joints · Drag-and-drop UF2 flash' },
+      bluetooth: { value: 'BLE 5.0 HID (0x1812)', detail: 'Pairs with any Bluetooth LE receiver' },
+    },
+  },
+];
 
 export default function App() {
   const [config, setConfig] = useState<BridgeConfig>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
-        return { ...DEFAULT_BRIDGE_CONFIG, ...JSON.parse(saved) };
+        const parsed = JSON.parse(saved);
+        if (parsed.topology === 'edge_pads_soft_host') {
+          parsed.topology = 'usbc_native_otg';
+        } else if (parsed.topology === 's3_standalone_ble_test') {
+          parsed.topology = 'nrf24_rf_emulator';
+        }
+        return { ...DEFAULT_BRIDGE_CONFIG, ...parsed };
       }
     } catch {
       // Ignore storage read errors
@@ -35,51 +112,44 @@ export default function App() {
     }
   }, [config]);
 
-  const isNrf52 = config.topology === 'nrf52840_single_chip';
-  const isNrf24 = config.topology === 'nrf24_rf_emulator';
-  const isStandaloneS3 = config.topology === 's3_standalone_ble_test';
+  const activeModel =
+    HARDWARE_MODELS.find((m) => m.id === config.topology) || HARDWARE_MODELS[0];
 
   return (
     <div className="min-h-screen bg-[#090d16] text-slate-100 flex flex-col">
-      {/* Strict 3-Zone Top Bar Contract */}
-      <header className="sticky top-0 z-40 flex items-center justify-between gap-8 px-6 py-4 bg-[#090d16]/95 backdrop-blur border-b border-slate-800">
+      {/* Strict 3-Zone Top Bar */}
+      <header className="sticky top-0 z-40 flex items-center justify-between gap-6 px-6 py-4 bg-[#090d16]/95 backdrop-blur border-b border-slate-800">
         <a
-          href="#overview"
-          className="text-lg font-bold tracking-tight text-slate-100 whitespace-nowrap shrink-0 font-display"
+          href="#step-1-model"
+          className="text-base sm:text-lg font-bold tracking-tight text-slate-100 whitespace-nowrap shrink-0 font-display"
         >
-          Unifying BLE Bridge
+          Logitech Unifying to Bluetooth Bridge
         </a>
 
-        <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-400">
+        <nav className="hidden lg:flex items-center gap-6 text-sm font-medium text-slate-400">
           <a
-            href="#overview"
+            href="#step-1-model"
             className="hover:text-slate-100 transition-colors whitespace-nowrap shrink-0"
           >
-            Hardware Overview
+            1. Model
           </a>
           <a
-            href="#wiring-studio"
+            href="#step-2-wiring"
             className="hover:text-slate-100 transition-colors whitespace-nowrap shrink-0"
           >
-            {isNrf52
-              ? 'nRF52840 Architecture'
-              : isStandaloneS3
-              ? 'Bare S3-Zero Setup'
-              : isNrf24
-              ? 'NRF24L01+ Wiring Studio'
-              : '4-Wire Dongle Studio'}
+            2. Wiring
           </a>
           <a
-            href="#hid-lab"
+            href="#step-3-customise"
             className="hover:text-slate-100 transition-colors whitespace-nowrap shrink-0"
           >
-            K400 Plus HID Lab
+            3. Customise
           </a>
           <a
-            href="#firmware-generator"
+            href="#step-4-download"
             className="hover:text-slate-100 transition-colors whitespace-nowrap shrink-0"
           >
-            Firmware Generator
+            4. Download
           </a>
         </nav>
 
@@ -88,342 +158,154 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Content Container */}
-      <main className="flex-1 max-w-[1380px] w-full mx-auto px-6 py-8 space-y-14">
-        {/* Section 01: Hardware Overview & Pipeline */}
-        <section id="overview" className="scroll-mt-20 space-y-6">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
-            {/* Hero Left 7 Cols */}
-            <div className="lg:col-span-7 flex flex-col justify-between space-y-5">
-              <div className="space-y-3">
-                <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-cyan-400">
-                  <span>
-                    {isNrf52
-                      ? 'SuperMini nRF52840 (Cortex-M4F · Native ESB + BLE 5.0)'
-                      : 'ESP32-S3-Zero (240 MHz Dual-Core)'}
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span>
-                    {isNrf52
-                      ? 'Zero External Modules (No NRF24L01+ · No Dongle)'
-                      : isStandaloneS3
-                      ? 'Bare Board BLE 5.0 HID Bench-Test & Serial Relay'
-                      : isNrf24
-                      ? 'DKJNA NRF24L01+ Dongle-less Receiver Emulator'
-                      : 'Direct 4-Wire USB Type-A Unifying Receiver'}
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span>Xiaomi Pad 7</span>
-                </div>
-
-                <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-slate-50 leading-tight">
-                  {isNrf52
-                    ? 'Single-Chip nRF52840 Logitech K400 Plus to Xiaomi Pad 7 BLE Bridge'
-                    : isStandaloneS3
-                    ? 'Standalone ESP32-S3-Zero BLE 5.0 HID Test & Serial Relay'
-                    : isNrf24
-                    ? 'Dongle-less ESP32-S3-Zero + NRF24L01+ Logitech Unifying Bridge'
-                    : 'Direct-Wired ESP32-S3-Zero Logitech Unifying to Xiaomi Pad 7 Bridge'}
-                </h1>
-
-                <p className="text-base text-slate-300 leading-relaxed max-w-2xl">
-                  {isNrf52 ? (
-                    <>
-                      The cleanest zero-solder build without an <code className="font-mono text-amber-300">NRF24L01+</code> or Logitech USB dongle. Because the <strong className="text-white">SuperMini nRF52840</strong> uses a Nordic Semiconductor 2.4 GHz radio, it natively time-slices <strong className="text-white">Logitech Unifying 2 Mbps ESB</strong> and <strong className="text-white">Bluetooth LE 5.0 HID</strong> on one single USB-C board—decrypting your K400 Plus keystrokes in ~5 µs via hardware <code className="font-mono text-cyan-300">NRF_ECB</code> and streaming straight to your <strong className="text-white">Xiaomi Pad 7</strong>.
-                    </>
-                  ) : isStandaloneS3 ? (
-                    <>
-                      Flash your bare <strong className="text-white">ESP32-S3-Zero</strong> over USB-C right now with zero wires to verify BLE 5.0 Composite Keyboard + Mouse + Media pairing with your <strong className="text-white">Xiaomi Pad 7</strong> via the onboard <code className="font-mono text-cyan-300">B</code> button or Arduino Serial Monitor. Because the ESP32-S3 radio only speaks Wi-Fi and BLE (not Nordic Unifying ESB), receiving wireless K400 Plus signals still requires attaching your <code className="font-mono text-amber-300">NRF24L01+</code> or Logitech USB dongle afterwards.
-                    </>
-                  ) : isNrf24 ? (
-                    <>
-                      Wire your <strong className="text-white">DKJNA 8-pin NRF24L01+ transceiver</strong> directly to the{' '}
-                      <strong className="text-white">ESP32-S3-Zero</strong>&apos;s hardware FSPI edge pads (
-                      <code className="font-mono text-cyan-300">GPIO 8–13</code>) and{' '}
-                      <code className="font-mono text-amber-300">3V3 / GND</code>. Core 1 pairs directly with your{' '}
-                      <strong className="text-white">Logitech K400 Plus</strong>, decrypts AES-128 keyboard packets in hardware, and Core 0 broadcasts a unified BLE 5.0 Keyboard + Trackpad + Media device to your{' '}
-                      <strong className="text-white">Xiaomi Pad 7</strong>.
-                    </>
-                  ) : (
-                    <>
-                      Wire the 4 contacts of a <strong className="text-white">Logitech USB Type-A Unifying Receiver</strong> directly to your{' '}
-                      <strong className="text-white">ESP32-S3-Zero</strong> board while powering via the onboard USB-C port, translating standard USB HID reports into a low-latency Bluetooth LE Composite peripheral for your{' '}
-                      <strong className="text-white">Xiaomi Pad 7</strong>—no <code className="font-mono text-amber-300">NRF24L01+</code> required.
-                    </>
-                  )}
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-3 pt-1">
-                <a
-                  href="#wiring-studio"
-                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-slate-950 bg-cyan-400 hover:bg-cyan-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                >
-                  {isNrf52
-                    ? 'Inspect Single-Chip nRF52840 & Compare Models'
-                    : isStandaloneS3
-                    ? 'Inspect Bare ESP32-S3-Zero Mode & Limits'
-                    : isNrf24
-                    ? 'Open NRF24L01+ 2×4 Wiring Studio'
-                    : 'Open 4-Wire Dongle Wiring Studio'}
-                  <ArrowRight className="w-4 h-4" />
-                </a>
-                <a
-                  href="#firmware-generator"
-                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium text-slate-200 bg-slate-900 hover:bg-slate-800 border border-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                >
-                  {isNrf52
-                    ? 'View Zephyr / nRF Connect SDK Code'
-                    : isStandaloneS3
-                    ? 'Get Zero-Wiring Test Sketch (.ino)'
-                    : 'View ESP32-S3-Zero C++ Firmware'}
-                </a>
-              </div>
-            </div>
-
-            {/* Hero Right 5 Cols: Active Architecture Pipeline */}
-            <div className="lg:col-span-5 bg-slate-900/90 border border-slate-800 rounded-xl p-5 flex flex-col justify-between space-y-4">
-              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-                <div>
-                  <h2 className="text-sm font-semibold text-slate-100">
-                    {isNrf52
-                      ? 'nRF52840 Single-Radio MPSL Pipeline'
-                      : isStandaloneS3
-                      ? 'Bare ESP32-S3-Zero Bench-Test Pipeline'
-                      : 'ESP32-S3FH4R2 Dual-Core Pipeline'}
-                  </h2>
-                  <p className="text-xs text-slate-400">
-                    {isNrf52
-                      ? 'Zero external chips · Native ESB + BLE 5.0 time-sliced'
-                      : isStandaloneS3
-                      ? 'Zero wires · USB-C Serial & B-Button → BLE 5.0 HID'
-                      : isNrf24
-                      ? '2 Mbps ESB RF + Hardware mbedtls AES-128 (~18 µs)'
-                      : 'Zero RF decoding bottleneck · Hardware AES-128 offload'}
-                  </p>
-                </div>
-                <span className="text-xs font-mono text-emerald-400 font-semibold">
-                  {isNrf52
-                    ? '< 1.5 ms Bridge Delay'
-                    : isStandaloneS3
-                    ? '0 Wires · Test Ready'
-                    : isNrf24
-                    ? '< 1.9 ms Bridge Delay'
-                    : '< 2.6 ms Bridge Delay'}
-                </span>
-              </div>
-
-              <div className="space-y-3 text-xs">
-                <div className="p-3 rounded-lg bg-slate-950 border border-slate-800/90 space-y-1">
-                  <div className="flex items-center justify-between font-mono">
-                    <span className="text-amber-300 font-semibold">
-                      {isNrf52
-                        ? 'Stage 1 · Internal NRF_RADIO (MPSL ESB Slot)'
-                        : isStandaloneS3
-                        ? 'Stage 1 · Onboard B Button + PC Serial Monitor'
-                        : isNrf24
-                        ? 'Stage 1 · DKJNA NRF24L01+ 2.4 GHz Radio'
-                        : 'Stage 1 · Logitech USB Unifying Receiver'}
-                    </span>
-                    <span className="text-slate-400">
-                      {isNrf52
-                        ? 'On-Die · 0 Wires'
-                        : isStandaloneS3
-                        ? 'USB-C · 0 Wires'
-                        : isNrf24
-                        ? '3.3V ONLY · 14 mA'
-                        : '5V VBUS · 32 mA'}
-                    </span>
-                  </div>
-                  <p className="text-slate-400 leading-relaxed">
-                    {isNrf52
-                      ? 'Nordic MPSL yields radio slots between BLE events so subsys/esb receives raw 2 Mbps Logitech K400 Plus ESB frames directly on the nRF52840 die.'
-                      : isStandaloneS3
-                      ? 'Accepts onboard B (GPIO 0) button taps and 115200 baud Arduino Serial Monitor commands (text, !volup, !move, !click) with zero external hardware.'
-                      : isNrf24
-                      ? 'Demodulates raw 2 Mbps Logitech Unifying ESB packets and pulses IRQ (GPIO ' +
-                        config.nrfIrqGpio +
-                        ') within <25 µs of any K400 Plus input.'
-                      : 'Receives 2.4 GHz Nordic ESB packets from your K400 Plus, decrypts AES-128 keyboard frames internally, and outputs standard USB HID packets.'}
-                  </p>
-                </div>
-
-                <div className="p-3 rounded-lg bg-slate-950 border border-slate-800/90 space-y-1">
-                  <div className="flex items-center justify-between font-mono">
-                    <span className="text-cyan-300 font-semibold">
-                      {isNrf52
-                        ? 'Stage 2 · Hardware NRF_ECB AES-128 (~5 µs)'
-                        : isStandaloneS3
-                        ? 'Stage 2 · Composite HID Encoder + GPIO 21 LED'
-                        : isNrf24
-                        ? 'Stage 2 · Core 1 (10 MHz FSPI + AES-128)'
-                        : 'Stage 2 · Core 1 (240 MHz USB Poller)'}
-                    </span>
-                    <span className="text-slate-400">
-                      {isNrf52
-                        ? 'Cortex-M4F · NVS Key'
-                        : isStandaloneS3
-                        ? 'Built-in ESP32 BLE'
-                        : isNrf24
-                        ? `FSPI GPIO ${config.nrfIrqGpio}–${config.nrfMisoGpio}`
-                        : config.topology === 'edge_pads_soft_host'
-                        ? `GPIO ${config.dMinusGpio} / GPIO ${config.dPlusGpio}`
-                        : 'USB-C GPIO 19 / 20'}
-                    </span>
-                  </div>
-                  <p className="text-slate-400 leading-relaxed">
-                    {isNrf52
-                      ? 'Decrypts 0xD3 K400 Plus keystrokes in hardware via NRF_ECB register DMA, unpacks 12-bit 0xC2 trackpad deltas, and posts to the Zephyr message queue.'
-                      : isStandaloneS3
-                      ? 'Translates serial text and test commands into standard HID Report 0x01/0x02/0x03 frames while driving live status feedback on the GPIO 21 WS2812 LED.'
-                      : isNrf24
-                      ? 'Handles 3-step K400 Plus pairing into NVS Flash, hops across 24 Unifying RF channels, decrypts 0xD3 keyboard frames with hardware AES, and unpacks 0xC2/0xC3 reports.'
-                      : 'Polls USB Endpoints 0x81 (Keyboard) and 0x82 (12-bit Trackpad + Media Keys) at 1000 Hz, scaling pointer deltas for Xiaomi Pad 7.'}
-                  </p>
-                </div>
-
-                <div className="p-3 rounded-lg bg-slate-950 border border-slate-800/90 space-y-1">
-                  <div className="flex items-center justify-between font-mono">
-                    <span className="text-emerald-300 font-semibold">
-                      {isNrf52
-                        ? 'Stage 3 · SoftDevice BLE 5.0 Composite HID'
-                        : 'Stage 3 · Core 0 (BLE 5.0 Composite HID)'}
-                    </span>
-                    <span className="text-slate-400">
-                      {config.bleTxPowerDbm >= 0
-                        ? `+${config.bleTxPowerDbm}`
-                        : config.bleTxPowerDbm}{' '}
-                      dBm TX
-                    </span>
-                  </div>
-                  <p className="text-slate-400 leading-relaxed">
-                    Broadcasts a unified BLE HID peripheral (<code className="font-mono text-slate-200">{config.bleDeviceName}</code>) combining Report IDs <code className="font-mono text-slate-200">0x01</code>, <code className="font-mono text-slate-200">0x02</code>, and <code className="font-mono text-slate-200">0x03</code> to Xiaomi HyperOS.
-                  </p>
-                </div>
-              </div>
-            </div>
+      {/* Main 4-Step Content Container */}
+      <main className="flex-1 max-w-[1380px] w-full mx-auto px-6 py-8 pb-16 space-y-14">
+        {/* Step 1: Model Selection & Generic Description */}
+        <section id="step-1-model" className="scroll-mt-20 space-y-6">
+          <div className="pb-4 border-b border-slate-800">
+            <div className="text-xs font-mono text-cyan-400">Step 1</div>
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-50 mt-1">
+              Select Your Hardware Model
+            </h1>
+            <p className="text-sm text-slate-400 mt-1 max-w-3xl">
+              Choose the microcontroller setup you want to build. Every option bridges Logitech
+              Unifying keyboards and trackpads to any standard Bluetooth LE device (tablets, phones,
+              laptops, desktops, or smart TVs).
+            </p>
           </div>
 
-          {/* Full-Width 4-Column Hardware Engineering Summary Strip */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1">
-              <div className="flex items-center justify-between text-xs text-slate-400">
-                <span>Silicon &amp; Crypto Engine</span>
-                <Cpu className="w-4 h-4 text-cyan-400" />
+          {/* 3 Model Select Boxes */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {HARDWARE_MODELS.map((model) => {
+              const Icon = model.icon;
+              const isSelected = config.topology === model.id;
+              return (
+                <button
+                  key={model.id}
+                  type="button"
+                  onClick={() =>
+                    setConfig((prev) => ({
+                      ...prev,
+                      topology: model.id,
+                    }))
+                  }
+                  aria-pressed={isSelected}
+                  className={`text-left p-5 rounded-xl border transition-all flex flex-col justify-between gap-4 cursor-pointer ${
+                    isSelected
+                      ? 'bg-cyan-950/35 border-cyan-400 ring-1 ring-cyan-400/50'
+                      : 'bg-slate-900/80 border-slate-800 hover:border-slate-700 hover:bg-slate-900'
+                  }`}
+                >
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div
+                        className={`w-9 h-9 rounded-lg flex items-center justify-center border ${
+                          isSelected
+                            ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-300'
+                            : 'bg-slate-950 border-slate-800 text-slate-400'
+                        }`}
+                      >
+                        <Icon className="w-4 h-4" />
+                      </div>
+                      {isSelected ? (
+                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-cyan-300 font-mono">
+                          <Check className="w-3.5 h-3.5" />
+                          Selected
+                        </span>
+                      ) : (
+                        <span className="text-xs font-mono text-slate-400">{model.badge}</span>
+                      )}
+                    </div>
+
+                    <div>
+                      <div className="text-base font-bold text-slate-100">{model.name}</div>
+                      <div className="text-xs font-mono text-slate-400 mt-0.5">{model.tagline}</div>
+                    </div>
+                  </div>
+
+                  <div className="pt-3 border-t border-slate-800/80 flex items-center justify-between text-xs text-slate-400 font-mono">
+                    <span>{model.specs.silicon.value}</span>
+                    <span>{model.specs.hardware.value}</span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Selected Model Description & Specs Panel */}
+          <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-6 space-y-5">
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-cyan-400">
+                <span>Selected Model</span>
+                <span aria-hidden="true">·</span>
+                <span>{activeModel.name}</span>
+                <span aria-hidden="true">·</span>
+                <span>{activeModel.badge}</span>
               </div>
-              <div className="text-base font-bold font-mono text-slate-100">
-                {isNrf52 ? 'Nordic nRF52840' : 'ESP32-S3FH4R2'}
-              </div>
-              <div className="text-xs text-slate-400">
-                {isNrf52
-                  ? 'Cortex-M4F · NRF_ECB AES · 1MB Flash'
-                  : 'Dual 240 MHz · Hardware AES-128 · 4MB/2MB'}
-              </div>
+              <h2 className="text-lg font-bold text-slate-100">{activeModel.summaryTitle}</h2>
+              <p className="text-sm text-slate-300 leading-relaxed max-w-4xl">
+                {activeModel.description}
+              </p>
             </div>
 
-            <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1">
-              <div className="flex items-center justify-between text-xs text-slate-400">
-                <span>Power Draw &amp; Battery</span>
-                <Zap className="w-4 h-4 text-amber-400" />
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-1">
+              <div className="p-3.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1">
+                <div className="flex items-center justify-between text-xs text-slate-400">
+                  <span>Microcontroller</span>
+                  <Cpu className="w-4 h-4 text-cyan-400" />
+                </div>
+                <div className="text-sm font-bold font-mono text-slate-100">
+                  {activeModel.specs.silicon.value}
+                </div>
+                <div className="text-xs text-slate-400">{activeModel.specs.silicon.detail}</div>
               </div>
-              <div className="text-base font-bold font-mono text-slate-100">
-                {isNrf52
-                  ? '~12 mA · USB-C or LiPo'
-                  : isStandaloneS3
-                  ? '5.0V USB-C · ~56 mA'
-                  : isNrf24
-                  ? '3.3V LDO · ~70 mA Total'
-                  : '5.0V VBUS · ~88 mA Total'}
-              </div>
-              <div className="text-xs text-slate-400">
-                {isNrf52
-                  ? 'Onboard B+/B- LiPo charger · 40h on 500 mAh'
-                  : isStandaloneS3
-                  ? 'Bare ESP32-S3-Zero BLE 5.0 active draw'
-                  : isNrf24
-                  ? '56 mA S3-Zero BLE + 14 mA NRF24 (+ 10µF cap)'
-                  : '56 mA S3-Zero BLE + 32 mA Unifying Dongle'}
-              </div>
-            </div>
 
-            <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1">
-              <div className="flex items-center justify-between text-xs text-slate-400">
-                <span>External Hardware Needed</span>
-                <Layers className="w-4 h-4 text-emerald-400" />
+              <div className="p-3.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1">
+                <div className="flex items-center justify-between text-xs text-slate-400">
+                  <span>Power Supply</span>
+                  <Zap className="w-4 h-4 text-amber-400" />
+                </div>
+                <div className="text-sm font-bold font-mono text-slate-100">
+                  {activeModel.specs.power.value}
+                </div>
+                <div className="text-xs text-slate-400">{activeModel.specs.power.detail}</div>
               </div>
-              <div className="text-base font-bold font-mono text-slate-100">
-                {isNrf52
-                  ? '0 External Modules'
-                  : isStandaloneS3
-                  ? '0 Wires (BLE Test Only)'
-                  : isNrf24
-                  ? `FSPI SCK ${config.nrfSckGpio} · MOSI ${config.nrfMosiGpio}`
-                  : config.topology === 'edge_pads_soft_host'
-                  ? `D- GPIO ${config.dMinusGpio} · D+ GPIO ${config.dPlusGpio}`
-                  : 'D- GPIO 19 · D+ GPIO 20'}
-              </div>
-              <div className="text-xs text-slate-400">
-                {isNrf52
-                  ? '0 solder joints · Drag-and-drop UF2 flash'
-                  : isStandaloneS3
-                  ? 'Add NRF24L01+ or USB Dongle for K400 RF'
-                  : isNrf24
-                  ? `CE ${config.nrfCeGpio} · CSN ${config.nrfCsnGpio} · MISO ${config.nrfMisoGpio} · IRQ ${config.nrfIrqGpio}`
-                  : 'Uses original Logitech USB Unifying Receiver'}
-              </div>
-            </div>
 
-            <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1">
-              <div className="flex items-center justify-between text-xs text-slate-400">
-                <span>2.4 GHz Radio Mode</span>
-                <Radio className="w-4 h-4 text-cyan-400" />
+              <div className="p-3.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1">
+                <div className="flex items-center justify-between text-xs text-slate-400">
+                  <span>Extra Hardware</span>
+                  <Layers className="w-4 h-4 text-emerald-400" />
+                </div>
+                <div className="text-sm font-bold font-mono text-slate-100">
+                  {activeModel.specs.hardware.value}
+                </div>
+                <div className="text-xs text-slate-400">{activeModel.specs.hardware.detail}</div>
               </div>
-              <div className="text-base font-bold font-mono text-slate-100">
-                {isNrf52
-                  ? 'MPSL ESB + BLE 5.0'
-                  : `${config.bleTxPowerDbm >= 0 ? `+${config.bleTxPowerDbm}` : config.bleTxPowerDbm} dBm BLE 5.0`}
-              </div>
-              <div className="text-xs text-slate-400">
-                {isNrf52
-                  ? 'Single shared radio · Zero RF interference'
-                  : isStandaloneS3
-                  ? 'BLE 5.0 HID only (no native Unifying ESB)'
-                  : '10m range to Xiaomi Pad 7 HyperOS'}
+
+              <div className="p-3.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1">
+                <div className="flex items-center justify-between text-xs text-slate-400">
+                  <span>Bluetooth Output</span>
+                  <Radio className="w-4 h-4 text-cyan-400" />
+                </div>
+                <div className="text-sm font-bold font-mono text-slate-100">
+                  {activeModel.specs.bluetooth.value}
+                </div>
+                <div className="text-xs text-slate-400">{activeModel.specs.bluetooth.detail}</div>
               </div>
             </div>
           </div>
         </section>
 
-        {/* Section 02: Interactive Wiring Studio */}
+        {/* Step 2: Wiring Diagram */}
         <WiringStudio config={config} onChangeConfig={setConfig} />
 
-        {/* Section 03: Logitech K400 Plus to Xiaomi Pad 7 HID Lab & Calibration */}
+        {/* Step 3: Customise Firmware */}
         <K400HidLab config={config} onChangeConfig={setConfig} />
 
-        {/* Section 04: Complete Firmware Generator & Flashing Guide */}
-        <FirmwareExporter config={config} onChangeConfig={setConfig} />
+        {/* Step 4: Download Firmware */}
+        <FirmwareExporter config={config} />
       </main>
 
-      {/* Quiet Footer */}
-      <footer className="border-t border-slate-800/80 py-6 px-6 text-xs text-slate-400">
-        <div className="max-w-[1380px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-4">
-          <div>
-            {isNrf52
-              ? 'SuperMini nRF52840 Single-Chip (Zero NRF24L01+ · Zero Dongle)'
-              : isStandaloneS3
-              ? 'Standalone ESP32-S3-Zero (BLE 5.0 HID Bench-Test & Serial Relay)'
-              : isNrf24
-              ? 'ESP32-S3-Zero + DKJNA NRF24L01+ Dongle-less'
-              : 'ESP32-S3-Zero + Direct-Wired USB'}{' '}
-            Logitech Unifying to Xiaomi Pad 7 BLE Bridge Workbench
-          </div>
-          <div className="flex items-center gap-3 font-mono">
-            <span>{isNrf52 ? 'Nordic MPSL ESB + NRF_ECB' : 'ESP32-S3FH4R2 · BLE 5.0'}</span>
-            <span aria-hidden="true">·</span>
-            <span>BLE HID Service 0x1812</span>
-          </div>
-        </div>
-      </footer>
       <OfflineIndicator />
     </div>
   );

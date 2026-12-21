@@ -1,9 +1,7 @@
 export type WiringTopology =
-  | 's3_standalone_ble_test'
-  | 'nrf52840_single_chip'
   | 'nrf24_rf_emulator'
-  | 'edge_pads_soft_host'
-  | 'usbc_native_otg';
+  | 'usbc_native_otg'
+  | 'nrf52840_single_chip';
 
 export interface S3ZeroPad {
   id: string;
@@ -33,10 +31,6 @@ export interface BridgeConfig {
   // Single-chip nRF52840 SuperMini options (Zero NRF24L01+, Zero Logitech Dongle)
   nrf52PowerSource: 'usb_c_only' | 'lipo_battery_3v7';
   nrf52PairTriggerPin: 'P0.17' | 'P0.06' | 'P0.20';
-  // Direct 4-wire USB-A Dongle GPIO pins (ESP32-S3-Zero)
-  dMinusGpio: number;
-  dPlusGpio: number;
-  pullDownMode: 'internal_plus_external_15k' | 'internal_only';
   // Dongle-less NRF24L01+ 2.4GHz SPI Radio GPIO pins (ESP32-S3-Zero)
   nrfCeGpio: number;
   nrfCsnGpio: number;
@@ -45,9 +39,11 @@ export interface BridgeConfig {
   nrfMisoGpio: number;
   nrfIrqGpio: number;
   nrfUseDecouplingCap: boolean;
-  // Shared BLE & Xiaomi Pad 7 tuning
+  // Shared Bluetooth HID tuning
   bleDeviceName: string;
   bleTxPowerDbm: -3 | 0 | 3 | 6 | 9;
+  bleOnlyWhenDeviceActive: boolean;
+  bleIdleDisconnectSec: number;
   trackpadSpeedMultiplier: number;
   scrollMultiplier: number;
   invertScroll: boolean;
@@ -61,9 +57,6 @@ export const DEFAULT_BRIDGE_CONFIG: BridgeConfig = {
   topology: 'nrf24_rf_emulator',
   nrf52PowerSource: 'usb_c_only',
   nrf52PairTriggerPin: 'P0.17',
-  dMinusGpio: 1,
-  dPlusGpio: 2,
-  pullDownMode: 'internal_plus_external_15k',
   nrfCeGpio: 9,
   nrfCsnGpio: 10,
   nrfSckGpio: 12,
@@ -73,6 +66,8 @@ export const DEFAULT_BRIDGE_CONFIG: BridgeConfig = {
   nrfUseDecouplingCap: true,
   bleDeviceName: 'Logitech K400+ Bridge',
   bleTxPowerDbm: 3,
+  bleOnlyWhenDeviceActive: true,
+  bleIdleDisconnectSec: 30,
   trackpadSpeedMultiplier: 1.4,
   scrollMultiplier: 1.0,
   invertScroll: false,
@@ -121,7 +116,7 @@ export const S3_ZERO_PADS: S3ZeroPad[] = [
     side: 'left',
     index: 0,
     category: 'power',
-    functions: 'USB-C VBUS +5V Direct Rail (For USB-A Dongle ONLY — NEVER connect to NRF24L01+ VCC!)',
+    functions: 'USB-C VBUS +5V Direct Rail (5V input/output — NEVER connect to NRF24L01+ VCC!)',
     canAssignUsbData: false,
   },
   {
@@ -131,7 +126,7 @@ export const S3_ZERO_PADS: S3ZeroPad[] = [
     side: 'left',
     index: 1,
     category: 'ground',
-    functions: 'Common Ground (Connects to NRF24L01+ Square Pin 1 GND or USB-A Pin 4)',
+    functions: 'Common Ground (Connects to NRF24L01+ Square Pin 1 GND)',
     canAssignUsbData: false,
   },
   {
@@ -476,26 +471,26 @@ export const NRF24_HEADER_PINS: Nrf24HeaderPin[] = [
     row: 3,
     col: 1,
     isSquarePad: true,
-    hexColor: '#ef4444',
-    wireColorName: 'Red',
+    hexColor: '#111827',
+    wireColorName: 'Black',
     targetPadId: () => 'GND',
     targetLabel: () => 'Pad GND (Top-Left #2)',
     electricalNote: () =>
-      'Square solder pad at BOTTOM-RIGHT of the NRF24L01+ header (opposite the crystal). Connect to ESP32-S3-Zero GND + negative (−ve, shorter/striped) leg of 10µF–47µF capacitor.',
+      '0V Ground — square solder pad at BOTTOM-RIGHT of the NRF24L01+ header. Connect to ESP32-S3-Zero GND and the negative (−ve, shorter/striped) leg of the 10µF–47µF capacitor.',
   },
   {
     pinNumber: 2,
     name: 'VCC (3.3V)',
     row: 3,
     col: 0,
-    hexColor: '#ea580c',
-    wireColorName: 'Orange',
+    hexColor: '#ef4444',
+    wireColorName: 'Red',
     targetPadId: () => '3V3',
     targetLabel: () => 'Pad 3V3 (Top-Left #3)',
     electricalNote: (cfg) =>
-      `CRITICAL: 3.3V ONLY (1.9V–3.6V max). NEVER wire to 5V! Bottom-left inner pin next to the square GND pad. ${
+      `CRITICAL: +3.3V ONLY (1.9V–3.6V max). NEVER wire to 5V! Bottom-left inner pin next to the square GND pad. ${
         cfg.nrfUseDecouplingCap
-          ? 'Solder a 10µF–47µF capacitor directly across Pin 2 (VCC / +ve) and Pin 1 (GND / −ve) to prevent 2.4GHz TX/ACK brownouts.'
+          ? 'Solder a 10µF–47µF capacitor directly across Pin 2 (+3.3V / +ve) and Pin 1 (GND / −ve) to prevent 2.4 GHz TX/ACK brownouts.'
           : 'Strongly recommended to add a 10µF–47µF decoupling cap across Pin 1 & Pin 2.'
       }`,
   },
@@ -504,8 +499,8 @@ export const NRF24_HEADER_PINS: Nrf24HeaderPin[] = [
     name: 'CE',
     row: 2,
     col: 1,
-    hexColor: '#3b82f6',
-    wireColorName: 'Blue',
+    hexColor: '#f97316',
+    wireColorName: 'Orange',
     configKey: 'nrfCeGpio',
     targetPadId: (cfg) => `GPIO${cfg.nrfCeGpio}`,
     targetLabel: (cfg) => `Pad GPIO ${cfg.nrfCeGpio}`,
@@ -543,8 +538,8 @@ export const NRF24_HEADER_PINS: Nrf24HeaderPin[] = [
     name: 'MOSI',
     row: 1,
     col: 0,
-    hexColor: '#fdba74',
-    wireColorName: 'Light Orange',
+    hexColor: '#3b82f6',
+    wireColorName: 'Blue',
     configKey: 'nrfMosiGpio',
     targetPadId: (cfg) => `GPIO${cfg.nrfMosiGpio}`,
     targetLabel: (cfg) => `Pad GPIO ${cfg.nrfMosiGpio}`,
@@ -556,90 +551,26 @@ export const NRF24_HEADER_PINS: Nrf24HeaderPin[] = [
     name: 'MISO',
     row: 0,
     col: 1,
-    hexColor: '#a86434',
-    wireColorName: 'Brown',
+    hexColor: '#a855f7',
+    wireColorName: 'Purple',
     configKey: 'nrfMisoGpio',
     targetPadId: (cfg) => `GPIO${cfg.nrfMisoGpio}`,
     targetLabel: (cfg) => `Pad GPIO ${cfg.nrfMisoGpio}`,
     electricalNote: () =>
-      'SPI Master-In Slave-Out. Default GPIO 13 maps to ESP32-S3 native FSPIQ to clock in 10–22 byte K400 Plus RF payloads.',
+      'SPI Master-In Slave-Out. Default GPIO 13 maps to ESP32-S3 native FSPIQ to clock in 10–22 byte Unifying RF payloads.',
   },
   {
     pinNumber: 8,
     name: 'IRQ',
     row: 0,
     col: 0,
-    hexColor: '#ef4444',
-    wireColorName: 'Red',
+    hexColor: '#f8fafc',
+    wireColorName: 'White',
     configKey: 'nrfIrqGpio',
     targetPadId: (cfg) => `GPIO${cfg.nrfIrqGpio}`,
     targetLabel: (cfg) => `Pad GPIO ${cfg.nrfIrqGpio}`,
     electricalNote: () =>
-      'Active-Low RX_DR Hardware Interrupt. Triggers Core 1 ISR within <25 µs of a K400 Plus keypress or trackpad movement.',
-  },
-];
-
-export interface UsbDongleContact {
-  pinNumber: 1 | 2 | 3 | 4;
-  signal: 'VBUS (+5V)' | 'D- (Data -)' | 'D+ (Data +)' | 'GND (Ground)';
-  standardColor: string;
-  hexColor: string;
-  targetPadLabel: (cfg: BridgeConfig) => string;
-  electricalNote: (cfg: BridgeConfig) => string;
-}
-
-export const USB_UNIFYING_CONTACTS: UsbDongleContact[] = [
-  {
-    pinNumber: 1,
-    signal: 'VBUS (+5V)',
-    standardColor: 'Red',
-    hexColor: '#ef4444',
-    targetPadLabel: () => 'Pad 5V (Top-Left #1)',
-    electricalNote: (cfg) =>
-      cfg.topology === 'edge_pads_soft_host'
-        ? 'Draws ~32 mA from the 5V pad, fed directly by the USB-C power cable plugged into the ESP32-S3-Zero.'
-        : 'Connected to 5V pad; inject +5V power here (or via USB-C OTG Y-splitter) to power both board and dongle.',
-  },
-  {
-    pinNumber: 2,
-    signal: 'D- (Data -)',
-    standardColor: 'White',
-    hexColor: '#f8fafc',
-    targetPadLabel: (cfg) =>
-      cfg.topology === 'edge_pads_soft_host'
-        ? `Pad GPIO ${cfg.dMinusGpio}`
-        : 'USB-C Receptacle D- (Internal GPIO 19)',
-    electricalNote: (cfg) =>
-      cfg.topology === 'edge_pads_soft_host'
-        ? `3.3V differential USB line polled by Core 1 at 240 MHz on GPIO ${cfg.dMinusGpio}.${
-            cfg.pullDownMode === 'internal_plus_external_15k'
-              ? ' Add a 15 kΩ pull-down resistor to GND for rock-solid Full-Speed idle signaling.'
-              : ' Uses internal ESP32-S3 ~45 kΩ pull-down resistor enabled in software.'
-          }`
-        : 'Uses native ESP32-S3 USB-OTG hardware PHY on GPIO 19 inside the USB-C port (built-in 15 kΩ pull-downs).',
-  },
-  {
-    pinNumber: 3,
-    signal: 'D+ (Data +)',
-    standardColor: 'Green',
-    hexColor: '#10b981',
-    targetPadLabel: (cfg) =>
-      cfg.topology === 'edge_pads_soft_host'
-        ? `Pad GPIO ${cfg.dPlusGpio}`
-        : 'USB-C Receptacle D+ (Internal GPIO 20)',
-    electricalNote: (cfg) =>
-      cfg.topology === 'edge_pads_soft_host'
-        ? `Full-Speed (12 Mbps) D+ line polled by Core 1 on GPIO ${cfg.dPlusGpio}. Keep D- and D+ wire lengths equal and under 25 mm.`
-        : 'Uses native ESP32-S3 USB-OTG hardware PHY on GPIO 20 inside the USB-C port.',
-  },
-  {
-    pinNumber: 4,
-    signal: 'GND (Ground)',
-    standardColor: 'Black',
-    hexColor: '#94a3b8',
-    targetPadLabel: () => 'Pad GND (Top-Left #2)',
-    electricalNote: () =>
-      'Common reference ground between ESP32-S3-Zero, USB-C power source, and Logitech Unifying Receiver metal shield.',
+      'Active-Low RX_DR Hardware Interrupt. Triggers Core 1 ISR within <25 µs of a keypress or trackpad movement.',
   },
 ];
 

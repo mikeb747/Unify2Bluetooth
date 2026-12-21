@@ -5,13 +5,9 @@ import { Check, Copy, Download, FileCode, Terminal } from 'lucide-react';
 
 interface FirmwareExporterProps {
   config: BridgeConfig;
-  onChangeConfig: (updater: (prev: BridgeConfig) => BridgeConfig) => void;
 }
 
-export const FirmwareExporter: React.FC<FirmwareExporterProps> = ({
-  config,
-  onChangeConfig,
-}) => {
+export const FirmwareExporter: React.FC<FirmwareExporterProps> = ({ config }) => {
   const files = generateFirmwareFiles(config);
   const [activeFilename, setActiveFilename] = useState<string>(files[0].filename);
   const [copiedFile, setCopiedFile] = useState<string | null>(null);
@@ -19,7 +15,6 @@ export const FirmwareExporter: React.FC<FirmwareExporterProps> = ({
 
   const isNrf52 = config.topology === 'nrf52840_single_chip';
   const isNrf24 = config.topology === 'nrf24_rf_emulator';
-  const isStandaloneS3 = config.topology === 's3_standalone_ble_test';
   const activeFile = files.find((f) => f.filename === activeFilename) || files[0];
 
   const handleCopy = async (content: string, filename: string) => {
@@ -65,7 +60,7 @@ export const FirmwareExporter: React.FC<FirmwareExporterProps> = ({
         {
           setting: 'Board Target',
           value: 'promicro_nrf52840',
-          note: 'Exact Zephyr board target for SuperMini nRF52840 / nice!nano V2',
+          note: 'Zephyr board target for SuperMini nRF52840 / nice!nano V2',
         },
         {
           setting: 'Build Command',
@@ -80,7 +75,7 @@ export const FirmwareExporter: React.FC<FirmwareExporterProps> = ({
         {
           setting: 'Crypto Engine',
           value: 'nRF52840 Hardware NRF_ECB',
-          note: 'Decrypts 0xD3 AES-128 K400 Plus keystrokes in ~5 µs with zero CPU load',
+          note: 'Decrypts 0xD3 AES-128 keystrokes in ~5 µs with zero CPU load',
         },
         {
           setting: 'Flashing Method',
@@ -92,38 +87,40 @@ export const FirmwareExporter: React.FC<FirmwareExporterProps> = ({
         {
           setting: 'Board Package (Required)',
           value: 'esp32 by Espressif Systems (v3.x — NOT 4.0)',
-          note: 'Core v4.0 removed BLEDevice.h; in Boards Manager pick the latest 3.x release (e.g. 3.3.x) from the version dropdown',
+          note: 'Core v4.0 removed BLEDevice.h; in Boards Manager choose the latest 3.x release (e.g. 3.3.x)',
         },
         {
           setting: 'Board',
           value: 'Tools → Board → esp32 → ESP32S3 Dev Module',
-          note: 'Must NOT be left on Arduino Uno or ESP32-S2 (ESP32-S2 has no Bluetooth)',
+          note: 'Select ESP32S3 Dev Module (not ESP32-S2, which has no Bluetooth)',
         },
         {
           setting: 'Required Library',
-          value: isStandaloneS3
-            ? 'None (Built-in ESP32 BLE)'
-            : isNrf24
-            ? 'RF24 by TMRh20 (v1.4.9+)'
-            : config.topology === 'edge_pads_soft_host'
-            ? 'ESP32-USB-Soft-Host'
-            : 'Built-in ESP-IDF USB Host',
-          note: isStandaloneS3
-            ? 'Zero external libraries or wiring needed—uses built-in ESP32 Arduino BLE & neopixelWrite()'
-            : isNrf24
+          value: isNrf24 ? 'RF24 by TMRh20 (v1.4.9+)' : 'Built-in ESP-IDF USB Host',
+          note: isNrf24
             ? 'Install via Arduino Library Manager ("RF24"); AES-128 uses built-in mbedtls/aes.h'
-            : 'Required to poll Logitech Unifying Receiver USB endpoints',
+            : 'Native 12 Mbps Full-Speed USB Host over USB-C OTG Y-Splitter (GPIO 19/20)',
         },
         {
           setting: 'USB CDC On Boot',
           value: 'Enabled',
-          note: isStandaloneS3
-            ? 'Enables 115200 baud Serial Monitor to relay text, cursor moves, and media keys to Xiaomi Pad 7'
-            : 'Keeps USB-C Serial Monitor active for pairing debug output',
+          note: 'Keeps 115200 baud USB-C Serial Monitor active for pairing and status logs',
         },
-        { setting: 'CPU Frequency', value: '240MHz (WiFi)', note: 'Dedicated Core 1 RF/AES task + Core 0 BLE 5.0 HID task' },
-        { setting: 'Flash Mode / Size', value: 'QIO 80MHz · 4MB (32Mb)', note: 'Matches internal 4MB Quad SPI Flash inside ESP32-S3FH4R2' },
-        { setting: 'PSRAM', value: 'QSPI PSRAM', note: 'Matches internal 2MB Quad PSRAM inside ESP32-S3FH4R2' },
+        {
+          setting: 'CPU Frequency',
+          value: '240MHz (WiFi)',
+          note: 'Dedicated Core 1 RF/USB task + Core 0 BLE 5.0 HID task',
+        },
+        {
+          setting: 'Flash Mode / Size',
+          value: 'QIO 80MHz · 4MB (32Mb)',
+          note: 'Matches internal 4MB Quad SPI Flash inside ESP32-S3FH4R2',
+        },
+        {
+          setting: 'PSRAM',
+          value: 'QSPI PSRAM',
+          note: 'Matches internal 2MB Quad PSRAM inside ESP32-S3FH4R2',
+        },
         {
           setting: 'USB Mode',
           value: config.topology === 'usbc_native_otg' ? 'USB-OTG (TinyUSB)' : 'Hardware CDC and JTAG',
@@ -135,129 +132,39 @@ export const FirmwareExporter: React.FC<FirmwareExporterProps> = ({
       ];
 
   return (
-    <section id="firmware-generator" className="scroll-mt-20 space-y-6">
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-4 border-b border-slate-800">
-        <div>
-          <div className="text-xs font-mono text-cyan-400">
-            04. Production Firmware &amp; Build Configuration ·{' '}
-            {isNrf52 ? 'nRF Connect SDK (promicro_nrf52840)' : 'ESP32-S3FH4R2'}
-          </div>
-          <h2 className="text-2xl font-bold tracking-tight text-slate-100 mt-1">
-            {isNrf52
-              ? 'Single-Chip nRF52840 MPSL ESB + BLE 5.0 Firmware Generator'
-              : isStandaloneS3
-              ? 'Standalone ESP32-S3-Zero BLE 5.0 HID Bench-Test & Serial Relay (.ino)'
-              : isNrf24
-              ? 'Dongle-less NRF24L01+ Unifying Emulator Firmware Generator'
-              : 'Dual-Core ESP32-S3-Zero USB Dongle Firmware Generator'}
-          </h2>
-          <p className="text-sm text-slate-400 mt-1 max-w-3xl">
-            {isNrf52 ? (
-              <>
-                Complete Zephyr / nRF Connect SDK project configured for{' '}
-                <code className="font-mono text-slate-200">promicro_nrf52840</code> with Nordic MPSL
-                radio timeslots, hardware <code className="font-mono text-slate-200">NRF_ECB</code>{' '}
-                AES-128 decryption, and drag-and-drop UF2 output.
-              </>
-            ) : isStandaloneS3 ? (
-              <>
-                Zero-wiring Arduino sketch for a bare{' '}
-                <code className="font-mono text-slate-200">ESP32-S3-Zero</code>. Flash today to test
-                BLE 5.0 Keyboard + Mouse + Media pairing with your Xiaomi Pad 7 via the onboard{' '}
-                <code className="font-mono text-slate-200">B</code> button or Serial Monitor. Note:
-                receiving wireless signals from the K400 Plus still requires attaching an{' '}
-                <code className="font-mono text-amber-300">NRF24L01+</code> or Logitech USB dongle.
-              </>
-            ) : (
-              <>
-                Complete Arduino &amp; PlatformIO source files pre-configured with{' '}
-                <code className="font-mono text-slate-200">
-                  {isNrf24
-                    ? `FSPI CE:${config.nrfCeGpio} CSN:${config.nrfCsnGpio} SCK:${config.nrfSckGpio} MOSI:${config.nrfMosiGpio} MISO:${config.nrfMisoGpio} IRQ:${config.nrfIrqGpio}`
-                    : config.topology === 'edge_pads_soft_host'
-                    ? `GPIO ${config.dMinusGpio} (D-) / GPIO ${config.dPlusGpio} (D+)`
-                    : 'Native USB-C OTG (GPIO 19 / 20)'}
-                </code>
-                ,{' '}
-                <code className="font-mono text-slate-200">
-                  {config.bleTxPowerDbm >= 0 ? `+${config.bleTxPowerDbm}` : config.bleTxPowerDbm} dBm
-                </code>{' '}
-                BLE TX calibration, and Xiaomi Pad 7 composite HID descriptors.
-              </>
-            )}
-          </p>
-        </div>
-
-        <div className="flex flex-col items-start lg:items-end gap-2">
-          {/* Quick Board / Firmware Model Switcher Right Inside Firmware Section */}
-          <div className="inline-flex flex-wrap items-center p-1 bg-slate-900 border border-slate-800 rounded-lg gap-1">
-            <button
-              type="button"
-              onClick={() =>
-                onChangeConfig((prev) => ({ ...prev, topology: 's3_standalone_ble_test' }))
-              }
-              className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
-                isStandaloneS3
-                  ? 'bg-cyan-500 text-slate-950 font-semibold'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              ESP32-S3-Zero Only (BLE Test .ino)
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                onChangeConfig((prev) => ({ ...prev, topology: 'nrf24_rf_emulator' }))
-              }
-              className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
-                config.topology === 'nrf24_rf_emulator'
-                  ? 'bg-cyan-500 text-slate-950 font-semibold'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              ESP32-S3-Zero + NRF24 (.ino)
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                onChangeConfig((prev) => ({ ...prev, topology: 'edge_pads_soft_host' }))
-              }
-              className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
-                config.topology === 'edge_pads_soft_host'
-                  ? 'bg-cyan-500 text-slate-950 font-semibold'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              ESP32-S3-Zero + USB Dongle (.ino)
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                onChangeConfig((prev) => ({ ...prev, topology: 'usbc_native_otg' }))
-              }
-              className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
-                config.topology === 'usbc_native_otg'
-                  ? 'bg-cyan-500 text-slate-950 font-semibold'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              ESP32-S3-Zero USB-C OTG (.ino)
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                onChangeConfig((prev) => ({ ...prev, topology: 'nrf52840_single_chip' }))
-              }
-              className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
-                config.topology === 'nrf52840_single_chip'
-                  ? 'bg-cyan-500 text-slate-950 font-semibold'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              nRF52840 Zephyr (main.c)
-            </button>
-          </div>
-        </div>
+    <section id="step-4-download" className="scroll-mt-20 space-y-6">
+      <div className="pb-4 border-b border-slate-800">
+        <div className="text-xs font-mono text-cyan-400">Step 4</div>
+        <h2 className="text-2xl font-bold tracking-tight text-slate-100 mt-1">
+          Download Firmware
+        </h2>
+        <p className="text-sm text-slate-400 mt-1 max-w-3xl">
+          {isNrf52 ? (
+            <>
+              Ready-to-build Zephyr / nRF Connect SDK project configured for{' '}
+              <code className="font-mono text-slate-200">promicro_nrf52840</code> with your Step 3
+              settings and drag-and-drop UF2 output.
+            </>
+          ) : (
+            <>
+              Ready-to-upload Arduino &amp; PlatformIO source files pre-configured with{' '}
+              <code className="font-mono text-slate-200">
+                {isNrf24
+                  ? `CE:${config.nrfCeGpio} CSN:${config.nrfCsnGpio} SCK:${config.nrfSckGpio} MOSI:${config.nrfMosiGpio} MISO:${config.nrfMisoGpio} IRQ:${config.nrfIrqGpio}`
+                  : 'Native USB-C OTG Y-Splitter (GPIO 19 / 20)'}
+              </code>
+              ,{' '}
+              <code className="font-mono text-slate-200">
+                {config.bleTxPowerDbm >= 0 ? `+${config.bleTxPowerDbm}` : config.bleTxPowerDbm} dBm
+              </code>{' '}
+              BLE TX power, and Smart BLE Broadcast{' '}
+              <code className="font-mono text-slate-200">
+                {config.bleOnlyWhenDeviceActive ? 'ON' : 'OFF'}
+              </code>
+              .
+            </>
+          )}
+        </p>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
@@ -362,26 +269,33 @@ export const FirmwareExporter: React.FC<FirmwareExporterProps> = ({
             <div className="p-3.5 bg-slate-950 border border-slate-800 rounded-lg space-y-2">
               <div className="text-xs font-semibold text-slate-200">
                 {isNrf52
-                  ? 'Zero-Solder UF2 Flashing & First-Boot Pairing'
-                  : isStandaloneS3
-                  ? 'Bare Board Flashing & Instant Xiaomi Pad 7 BLE Test'
+                  ? 'Flashing & First-Boot Pairing'
                   : isNrf24
-                  ? 'Flashing & First-Time Dongle-less K400 Plus Pairing'
-                  : 'Entering Download Mode on the ESP32-S3-Zero (B & R Buttons)'}
+                  ? 'Flashing & First-Time Pairing'
+                  : 'Flashing & Connecting (B & R Buttons)'}
               </div>
               {isNrf52 ? (
                 <ol className="text-xs text-slate-400 space-y-1.5 list-decimal list-inside leading-relaxed">
                   <li>
-                    Connect the <strong className="text-slate-200">SuperMini nRF52840</strong> to your PC via USB-C and briefly touch a wire between <code className="font-mono text-slate-200">RST</code> and <code className="font-mono text-slate-200">GND</code> twice quickly.
+                    Connect the <strong className="text-slate-200">SuperMini nRF52840</strong> to
+                    your PC via USB-C and briefly touch a wire between{' '}
+                    <code className="font-mono text-slate-200">RST</code> and{' '}
+                    <code className="font-mono text-slate-200">GND</code> twice quickly.
                   </li>
                   <li>
-                    A USB flash drive named <code className="font-mono text-cyan-300">NICENANO</code> appears—drag and drop <code className="font-mono text-slate-200">zephyr.uf2</code> onto it.
+                    A USB drive named <code className="font-mono text-cyan-300">NICENANO</code>{' '}
+                    appears—drag and drop <code className="font-mono text-slate-200">zephyr.uf2</code>{' '}
+                    onto it.
                   </li>
                   <li>
-                    The board reboots with <code className="font-mono text-slate-200">LED0 (P0.15)</code> fast-blinking in auto-pair mode—turn your K400 Plus <strong className="text-slate-200">OFF → ON</strong> to pair and store its AES-128 key permanently.
+                    The board reboots with <code className="font-mono text-slate-200">LED0</code>{' '}
+                    fast-blinking in auto-pair mode—turn your Logitech keyboard{' '}
+                    <strong className="text-slate-200">OFF → ON</strong> to pair and store its
+                    AES-128 key permanently.
                   </li>
                   <li>
-                    Select <code className="font-mono text-cyan-300">{config.bleDeviceName}</code> in your <strong className="text-slate-200">Xiaomi Pad 7</strong> Bluetooth settings.
+                    Open Bluetooth settings on your tablet, phone, or computer and pair{' '}
+                    <code className="font-mono text-cyan-300">{config.bleDeviceName}</code>.
                   </li>
                 </ol>
               ) : (
@@ -392,24 +306,28 @@ export const FirmwareExporter: React.FC<FirmwareExporterProps> = ({
                     <strong className="text-slate-200">B</strong>, and click{' '}
                     <strong className="text-slate-200">Upload</strong> in Arduino IDE (place both{' '}
                     <code className="font-mono text-slate-200">.ino</code> and{' '}
-                    <code className="font-mono text-slate-200">ble_composite_hid.h</code> in the same folder).
+                    <code className="font-mono text-slate-200">ble_composite_hid.h</code> in the
+                    same folder).
                   </li>
                   <li>
-                    Tap <strong className="text-slate-200">R (RESET)</strong> once upload finishes. The onboard RGB LED turns <strong className="text-cyan-300">Blue</strong> while advertising.
+                    Tap <strong className="text-slate-200">R (RESET)</strong> once upload finishes.
+                    {config.bleOnlyWhenDeviceActive
+                      ? ' With Smart BLE Broadcast ON, the LED starts Dim Amber (Standby) until your keyboard wakes or you short-tap B.'
+                      : ' The onboard RGB LED turns Blue while advertising over Bluetooth.'}
                   </li>
                   {isNrf24 && (
                     <li>
-                      Hold <strong className="text-slate-200">B (GPIO 0)</strong> for 2s until the RGB LED turns <strong className="text-fuchsia-300">Magenta</strong>, then switch your K400 Plus <strong className="text-slate-200">OFF → ON</strong> to pair.
+                      Hold <strong className="text-slate-200">B (GPIO 0)</strong> for 2s until the
+                      RGB LED turns <strong className="text-fuchsia-300">Magenta</strong>, then
+                      switch your Logitech keyboard <strong className="text-slate-200">OFF → ON</strong>{' '}
+                      nearby to pair.
                     </li>
                   )}
                   <li>
-                    Pair <code className="font-mono text-cyan-300">{config.bleDeviceName}</code> in your <strong className="text-slate-200">Xiaomi Pad 7</strong> Bluetooth settings (LED turns <strong className="text-emerald-300">Green</strong>).
+                    Open Bluetooth settings on any Bluetooth-enabled device and pair{' '}
+                    <code className="font-mono text-cyan-300">{config.bleDeviceName}</code> (LED
+                    turns <strong className="text-emerald-300">Green</strong> when connected).
                   </li>
-                  {isStandaloneS3 && (
-                    <li>
-                      Tap the onboard <strong className="text-slate-200">B</strong> button to wiggle the tablet cursor + raise volume, or open Arduino Serial Monitor at <code className="font-mono text-slate-200">115200</code> baud to type text or send <code className="font-mono text-cyan-300">!volup</code> / <code className="font-mono text-cyan-300">!move 40 -20</code>. To receive from the K400 Plus wirelessly, switch to the <strong className="text-amber-300">+ NRF24</strong> or <strong className="text-amber-300">+ USB Dongle</strong> firmware.
-                    </li>
-                  )}
                 </ol>
               )}
             </div>

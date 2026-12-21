@@ -24,10 +24,8 @@ const getEspPwrLevelMacro = (dbm: BridgeConfig['bleTxPowerDbm']): string => {
 
 export const generateFirmwareFiles = (config: BridgeConfig): GeneratedFirmwareFile[] => {
   const pwrMacro = getEspPwrLevelMacro(config.bleTxPowerDbm);
-  const isStandaloneS3 = config.topology === 's3_standalone_ble_test';
   const isNrf52 = config.topology === 'nrf52840_single_chip';
   const isNrf24 = config.topology === 'nrf24_rf_emulator';
-  const isSoftHost = config.topology === 'edge_pads_soft_host';
 
   if (isNrf52) {
     const nrf52TxKconfig =
@@ -67,9 +65,11 @@ export const generateFirmwareFiles = (config: BridgeConfig): GeneratedFirmwareFi
 #include <esb.h>
 #include "unifying_esb_mpsl.h"
 
-#define BLE_DEVICE_NAME        "${config.bleDeviceName}"
-#define TRACKPAD_SPEED_SCALE   ${config.trackpadSpeedMultiplier.toFixed(2)}f
-#define TRACKPAD_SCROLL_SCALE  ${(
+#define BLE_DEVICE_NAME           "${config.bleDeviceName}"
+#define BLE_ONLY_WHEN_KBD_ACTIVE  ${config.bleOnlyWhenDeviceActive ? '1' : '0'}
+#define KBD_IDLE_DISCONNECT_MS    ${config.bleIdleDisconnectSec * 1000}UL
+#define TRACKPAD_SPEED_SCALE      ${config.trackpadSpeedMultiplier.toFixed(2)}f
+#define TRACKPAD_SCROLL_SCALE     ${(
       config.scrollMultiplier * (config.invertScroll ? -1 : 1)
     ).toFixed(2)}f
 
@@ -81,6 +81,9 @@ K_MSGQ_DEFINE(hid_msgq, sizeof(struct unifying_hid_msg), 32, 4);
 static struct bt_conn *active_ble_conn = NULL;
 static struct unifying_paired_state paired_dev = { .valid = false };
 static bool mpsl_esb_active = false;
+static volatile bool kbd_link_active = false;
+static volatile bool ble_adv_running = false;
+static volatile int64_t last_kbd_activity_ms = 0;
 
 static inline int8_t clamp_axis(float v) {
   if (v > 127.0f) return 127;
@@ -124,6 +127,9 @@ static void esb_event_handler(const struct esb_evt *event) {
     if (!unifying_verify_checksum(rx_payload.data, rx_payload.length)) {
       continue;
     }
+
+    last_kbd_activity_ms = k_uptime_get();
+    kbd_link_active = true;
 
     uint8_t frame_type = rx_payload.data[1];
     struct unifying_hid_msg msg = {0};
@@ -198,7 +204,8 @@ static mpsl_timeslot_signal_return_param_t *mpsl_timeslot_cb(
 static void ble_connected_cb(struct bt_conn *conn, uint8_t err) {
   if (!err) {
     active_ble_conn = bt_conn_ref(conn);
-    gpio_pin_set_dt(&status_led, 1); // Solid LED0 (P0.15) = Xiaomi Pad 7 Linked
+    ble_adv_running = false;
+    gpio_pin_set_dt(&status_led, 1); // Solid LED0 (P0.15) = Bluetooth Host Connected
   }
 }
 
@@ -207,6 +214,7 @@ static void ble_disconnected_cb(struct bt_conn *conn, uint8_t reason) {
     bt_conn_unref(active_ble_conn);
     active_ble_conn = NULL;
   }
+  ble_adv_running = false;
   gpio_pin_set_dt(&status_led, 0);
 }
 
@@ -222,13 +230,17 @@ int main(void) {
   bt_enable(NULL);
   settings_load();
 
-  // Start BLE 5.0 Advertising as Composite HID Peripheral for Xiaomi Pad 7
+  // BLE 5.0 Composite HID Advertising Payload (Any Bluetooth LE Host)
   static const struct bt_data ad[] = {
     BT_DATA_BYTES(BT_DATA_FLAGS, (BT_LE_AD_GENERAL | BT_LE_AD_NO_BREDR)),
     BT_DATA_BYTES(BT_DATA_UUID16_ALL, BT_UUID_16_ENCODE(BT_UUID_HIDS_VAL)),
     BT_DATA_BYTES(BT_DATA_GAP_APPEARANCE, 0xC1, 0x03), // HID Keyboard
   };
-  bt_le_adv_start(BT_LE_ADV_CONN_NAME, ad, ARRAY_SIZE(ad), NULL, 0);
+#if !BLE_ONLY_WHEN_KBD_ACTIVE
+  if (bt_le_adv_start(BT_LE_ADV_CONN_NAME, ad, ARRAY_SIZE(ad), NULL, 0) == 0) {
+    ble_adv_running = true;
+  }
+#endif
 
   // Open MPSL Timeslot Session to run Logitech Unifying ESB concurrently with BLE 5.0
   mpsl_timeslot_session_id_t session_id;
@@ -236,6 +248,22 @@ int main(void) {
 
   struct unifying_hid_msg msg;
   while (1) {
+#if BLE_ONLY_WHEN_KBD_ACTIVE
+    if (kbd_link_active && !active_ble_conn && !ble_adv_running) {
+      if (bt_le_adv_start(BT_LE_ADV_CONN_NAME, ad, ARRAY_SIZE(ad), NULL, 0) == 0) {
+        ble_adv_running = true;
+      }
+    } else if (kbd_link_active && (k_uptime_get() - last_kbd_activity_ms >= (int64_t)KBD_IDLE_DISCONNECT_MS)) {
+      kbd_link_active = false;
+      if (active_ble_conn) {
+        bt_conn_disconnect(active_ble_conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+      }
+      if (ble_adv_running) {
+        bt_le_adv_stop();
+        ble_adv_running = false;
+      }
+    }
+#endif
     if (k_msgq_get(&hid_msgq, &msg, K_MSEC(10)) == 0 && active_ble_conn) {
       // Forward decrypted K400+ report over BLE GATT HID Notification (UUID 0x1812)
       unifying_bt_hids_notify(active_ble_conn, msg.report_id, msg.payload, msg.length);
@@ -429,11 +457,11 @@ target_sources(app PRIVATE
 
   const compositeHeader = `/**
  * ble_composite_hid.h
- * Composite BLE 5.0 HID Descriptor for Xiaomi Pad 7 (HyperOS / Android)
+ * Composite BLE 5.0 HID Descriptor (Android, iOS/iPadOS, Windows, macOS, Linux)
  * Combines:
  *  - Report ID 0x01: 6KRO Keyboard (8 bytes)
  *  - Report ID 0x02: Trackpad Relative Mouse + Vertical Scroll Wheel (4 bytes)
- *  - Report ID 0x03: 16-bit Android Media & Navigation Consumer Control (2 bytes)
+ *  - Report ID 0x03: 16-bit Media & Navigation Consumer Control (2 bytes)
  */
 
 #pragma once
@@ -472,249 +500,6 @@ struct __attribute__((packed)) HidBridgePacket {
 };
 `;
 
-  if (isStandaloneS3) {
-    const standaloneSketch = `/**
- * esp32_s3_zero_standalone_ble_bridge.ino
- * STANDALONE ESP32-S3-ZERO BLE 5.0 COMPOSITE HID BENCH-TEST & SERIAL RELAY
- *
- * Target Board : diybits / Waveshare ESP32-S3-Zero (ESP32-S3FH4R2 · Zero External Parts)
- * Target Tablet: Xiaomi Pad 7 (HyperOS / Android BLE 5.0 Composite HID)
- *
- * IMPORTANT HARDWARE NOTE:
- *  The ESP32-S3's internal 2.4 GHz radio only supports Wi-Fi and Bluetooth LE—it CANNOT
- *  directly decode Logitech Unifying 2.4 GHz ESB radio frames on its own without either
- *  an NRF24L01+ module or a Logitech Unifying USB receiver attached.
- *
- * WHAT THIS STANDALONE SKETCH DOES RIGHT OUT OF THE BOX (ZERO WIRING):
- *  1. Verifies your ESP32-S3-Zero flashing, USB Serial Monitor, and GPIO 21 RGB LED.
- *  2. Pairs directly with your Xiaomi Pad 7 as a Composite BLE HID Keyboard + Mouse + Media device.
- *  3. Tap the onboard 'B' (BOOT / GPIO 0) button to send a live test cursor wiggle + Volume Up.
- *  4. Type commands in Arduino Serial Monitor (115200 baud) to control your Xiaomi Pad 7:
- *       - Type normal text + Enter -> types directly onto your Xiaomi Pad 7!
- *       - "!volup" / "!voldn" / "!mute" / "!home" / "!back" -> sends Android Media keys
- *       - "!move 40 -20" -> glides the Xiaomi Pad 7 mouse cursor by (+40, -20)
- *       - "!click" -> sends a left mouse click
- *  Once verified, wire your NRF24L01+ or Logitech USB Dongle and flash that mode!
- */
-
-#include <Arduino.h>
-#if !defined(ESP32)
-#error "Wrong board selected! Install 'esp32 by Espressif Systems' (v3.x) in Boards Manager, then select Tools -> Board -> esp32 -> ESP32S3 Dev Module."
-#endif
-#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 4
-#error "esp32 Core v4.0+ removed BLEDevice.h! Open Boards Manager -> 'esp32 by Espressif Systems', pick the latest 3.x version (e.g. 3.3.x) from the dropdown, and click Install."
-#endif
-#include <BLEDevice.h>
-#include <BLEServer.h>
-#include <BLEUtils.h>
-#include <BLEHIDDevice.h>
-#include "esp_bt.h"
-#include "ble_composite_hid.h"
-
-#define BLE_DEVICE_NAME          "${config.bleDeviceName}"
-#define BLE_TX_POWER_LEVEL       ${pwrMacro}  // ${
-      config.bleTxPowerDbm >= 0 ? `+${config.bleTxPowerDbm}` : config.bleTxPowerDbm
-    } dBm
-#define ONBOARD_RGB_LED_GPIO     21
-#define ONBOARD_BOOT_BTN_GPIO    0
-#define ENABLE_RGB_DIAGNOSTICS   ${config.enableRgbStatusLed ? '1' : '0'}
-#define RGB_MAX_BRIGHTNESS       ${config.rgbBrightness}
-
-static BLEHIDDevice* hidDevice        = nullptr;
-static BLECharacteristic* inputKbd    = nullptr;
-static BLECharacteristic* inputMouse  = nullptr;
-static BLECharacteristic* inputMedia  = nullptr;
-static volatile bool bleConnected     = false;
-
-static inline void setStatusLed(uint8_t r, uint8_t g, uint8_t b) {
-#if ENABLE_RGB_DIAGNOSTICS
-  // ESP32-S3-Zero onboard WS2812 swaps Red and Green channels (RGB vs GRB)
-  #if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
-  rgbLedWrite(ONBOARD_RGB_LED_GPIO, g, r, b);
-  #else
-  neopixelWrite(ONBOARD_RGB_LED_GPIO, g, r, b);
-  #endif
-#endif
-}
-
-class StandaloneBleCallbacks : public BLEServerCallbacks {
-  void onConnect(BLEServer* pServer) override {
-    bleConnected = true;
-    setStatusLed(0, RGB_MAX_BRIGHTNESS, 4); // Green = Connected to Xiaomi Pad 7
-    Serial.println("[BLE] Connected to Xiaomi Pad 7!");
-  }
-  void onDisconnect(BLEServer* pServer) override {
-    bleConnected = false;
-    setStatusLed(0, 8, RGB_MAX_BRIGHTNESS); // Blue = Advertising
-    Serial.println("[BLE] Disconnected — restarting advertising...");
-    BLEDevice::startAdvertising();
-  }
-};
-
-void sendMouseDelta(uint8_t buttons, int8_t dx, int8_t dy, int8_t wheel) {
-  if (!bleConnected || !inputMouse) return;
-  uint8_t rep[4] = { buttons, (uint8_t)dx, (uint8_t)dy, (uint8_t)wheel };
-  inputMouse->setValue(rep, sizeof(rep));
-  inputMouse->notify();
-}
-
-void sendConsumerKey(uint16_t usageId) {
-  if (!bleConnected || !inputMedia) return;
-  uint8_t press[2] = { (uint8_t)(usageId & 0xFF), (uint8_t)((usageId >> 8) & 0xFF) };
-  uint8_t rel[2]   = { 0x00, 0x00 };
-  inputMedia->setValue(press, 2);
-  inputMedia->notify();
-  delay(25);
-  inputMedia->setValue(rel, 2);
-  inputMedia->notify();
-}
-
-void sendAsciiChar(char c) {
-  if (!bleConnected || !inputKbd) return;
-  uint8_t mod = 0;
-  uint8_t key = 0;
-  if (c >= 'a' && c <= 'z')      { key = 0x04 + (c - 'a'); }
-  else if (c >= 'A' && c <= 'Z') { mod = 0x02; key = 0x04 + (c - 'A'); }
-  else if (c >= '1' && c <= '9') { key = 0x1E + (c - '1'); }
-  else if (c == '0')             { key = 0x27; }
-  else if (c == ' ')             { key = 0x2C; }
-  else if (c == '\\n')            { key = 0x28; }
-  else if (c == '.')             { key = 0x37; }
-  else return;
-
-  uint8_t down[8] = { mod, 0x00, key, 0, 0, 0, 0, 0 };
-  uint8_t up[8]   = { 0, 0, 0, 0, 0, 0, 0, 0 };
-  inputKbd->setValue(down, 8);
-  inputKbd->notify();
-  delay(12);
-  inputKbd->setValue(up, 8);
-  inputKbd->notify();
-  delay(12);
-}
-
-void setup() {
-  Serial.begin(115200);
-  pinMode(ONBOARD_BOOT_BTN_GPIO, INPUT_PULLUP);
-  setStatusLed(0, 8, RGB_MAX_BRIGHTNESS); // Blue = Advertising BLE
-
-  BLEDevice::init(BLE_DEVICE_NAME);
-  esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_DEFAULT, BLE_TX_POWER_LEVEL);
-  esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_ADV,     BLE_TX_POWER_LEVEL);
-  esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_SCAN,    BLE_TX_POWER_LEVEL);
-
-  BLEServer* pServer = BLEDevice::createServer();
-  pServer->setCallbacks(new StandaloneBleCallbacks());
-
-  hidDevice  = new BLEHIDDevice(pServer);
-  inputKbd   = hidDevice->inputReport(REPORT_ID_KEYBOARD);
-  inputMouse = hidDevice->inputReport(REPORT_ID_MOUSE);
-  inputMedia = hidDevice->inputReport(REPORT_ID_CONSUMER);
-
-  hidDevice->manufacturer()->setValue("ESP32-S3-Zero Standalone");
-  hidDevice->pnp(0x02, 0x046D, 0xB33D, 0x0110);
-  hidDevice->hidInfo(0x00, 0x01);
-
-  BLESecurity* pSecurity = new BLESecurity();
-  pSecurity->setAuthenticationMode(ESP_LE_AUTH_BOND);
-
-  hidDevice->reportMap((uint8_t*)COMPOSITE_HID_REPORT_MAP, sizeof(COMPOSITE_HID_REPORT_MAP));
-  hidDevice->startServices();
-
-  BLEAdvertising* pAdv = pServer->getAdvertising();
-  pAdv->setAppearance(HID_KEYBOARD);
-  pAdv->addServiceUUID(hidDevice->hidService()->getUUID());
-  pAdv->setScanResponse(true);
-  pAdv->start();
-
-  Serial.println("ESP32-S3-Zero Standalone BLE HID Ready! Pair '" BLE_DEVICE_NAME "' on Xiaomi Pad 7.");
-  Serial.println("Commands: type text, !volup, !voldn, !mute, !home, !back, !click, !move 40 -20");
-}
-
-void loop() {
-  // Tap onboard 'B' (GPIO 0) button to test cursor movement + Volume Up on Xiaomi Pad 7
-  static bool lastBtn = HIGH;
-  bool btn = digitalRead(ONBOARD_BOOT_BTN_GPIO);
-  if (lastBtn == HIGH && btn == LOW && bleConnected) {
-    setStatusLed(0, RGB_MAX_BRIGHTNESS, RGB_MAX_BRIGHTNESS);
-    sendMouseDelta(0, 35, 0, 0);
-    delay(40);
-    sendMouseDelta(0, -35, 0, 0);
-    sendConsumerKey(0x00E9); // Volume Up
-    setStatusLed(0, RGB_MAX_BRIGHTNESS, 4);
-    Serial.println("[TEST] Sent cursor wiggle + Volume Up to Xiaomi Pad 7.");
-  }
-  lastBtn = btn;
-
-  // USB-Serial -> BLE HID relay commands from PC Arduino Serial Monitor
-  if (Serial.available()) {
-    String line = Serial.readStringUntil('\\n');
-    line.trim();
-    if (line.equalsIgnoreCase("!volup"))      sendConsumerKey(0x00E9);
-    else if (line.equalsIgnoreCase("!voldn")) sendConsumerKey(0x00EA);
-    else if (line.equalsIgnoreCase("!mute"))  sendConsumerKey(0x00E2);
-    else if (line.equalsIgnoreCase("!home"))  sendConsumerKey(0x0223);
-    else if (line.equalsIgnoreCase("!back"))  sendConsumerKey(0x0224);
-    else if (line.equalsIgnoreCase("!click")) {
-      sendMouseDelta(1, 0, 0, 0);
-      delay(30);
-      sendMouseDelta(0, 0, 0, 0);
-    } else if (line.startsWith("!move ")) {
-      int sp = line.indexOf(' ', 6);
-      if (sp > 6) {
-        int dx = line.substring(6, sp).toInt();
-        int dy = line.substring(sp + 1).toInt();
-        sendMouseDelta(0, constrain(dx, -127, 127), constrain(dy, -127, 127), 0);
-      }
-    } else if (line.length() > 0) {
-      for (size_t i = 0; i < line.length(); i++) sendAsciiChar(line[i]);
-      sendAsciiChar('\\n');
-    }
-  }
-  delay(10);
-}
-`;
-
-    const platformioStandaloneIni = `; platformio.ini
-; Target: Bare ESP32-S3-Zero (ESP32-S3FH4R2) — Zero External Hardware BLE HID Test
-
-[env:esp32-s3-zero-standalone]
-platform = espressif32
-board = esp32-s3-devkitc-1
-framework = arduino
-monitor_speed = 115200
-board_upload.flash_size = 4MB
-board_build.partitions = default.csv
-board_build.arduino.memory_type = qio_qspi
-board_build.f_cpu = 240000000L
-
-build_flags =
-  -DARDUINO_USB_MODE=1
-  -DARDUINO_USB_CDC_ON_BOOT=1
-  -DBOARD_HAS_PSRAM
-`;
-
-    return [
-      {
-        filename: 'esp32_s3_zero_standalone_ble_bridge.ino',
-        title: 'Standalone BLE HID Test & Serial Relay (.ino)',
-        language: 'cpp',
-        content: standaloneSketch,
-      },
-      {
-        filename: 'ble_composite_hid.h',
-        title: 'Composite BLE HID Descriptor (.h)',
-        language: 'cpp',
-        content: compositeHeader,
-      },
-      {
-        filename: 'platformio.ini',
-        title: 'PlatformIO Config (ESP32-S3FH4R2)',
-        language: 'ini',
-        content: platformioStandaloneIni,
-      },
-    ];
-  }
-
   if (isNrf24) {
     const unifyingRfHeader = `/**
  * unifying_rf_protocol.h
@@ -732,25 +517,45 @@ build_flags =
 static const uint8_t UNIFYING_PAIRING_ADDR[5]     = { 0xBB, 0x0A, 0xDC, 0xA5, 0x75 };
 static const uint8_t UNIFYING_PAIRING_ADDR_LSB[5] = { 0x75, 0xA5, 0xDC, 0x0A, 0xBB };
 
-// Standard 24-Channel Logitech Unifying 2.4 GHz Hopping Table (2400 + ch MHz)
-static const uint8_t UNIFYING_CHANNELS[24] = {
-   5,  8, 11, 14, 17, 20, 23, 26,
-  29, 32, 35, 38, 41, 44, 47, 50,
-  53, 56, 59, 62, 65, 68, 71, 74
+// Official 25-Channel Logitech Unifying 2.4 GHz Table (2400 + ch MHz, decrazyo/unifying)
+#define UNIFYING_CHANNEL_COUNT         25
+#define UNIFYING_PAIRING_CHANNEL_COUNT 11
+
+static const uint8_t UNIFYING_CHANNELS[UNIFYING_CHANNEL_COUNT] = {
+   5,  8, 11, 14, 17, 20, 23, 26, 29,
+  32, 35, 38, 41, 44, 47, 50, 53, 56,
+  59, 62, 65, 68, 71, 74, 77
 };
 
+// Official 11 Primary Pairing / Anchor Channels used by Unifying Receivers
+static const uint8_t UNIFYING_PAIRING_CHANNELS[UNIFYING_PAIRING_CHANNEL_COUNT] = {
+   5,  8, 17, 32, 35, 41, 44, 62, 65, 71, 74
+};
+
+static inline uint8_t unifyingChannelToIndex(uint8_t rfCh) {
+  for (uint8_t i = 0; i < UNIFYING_CHANNEL_COUNT; i++) {
+    if (UNIFYING_CHANNELS[i] == rfCh) return i;
+  }
+  return 0;
+}
+
 // Logitech Unifying RF Frame Types (Byte 1 of ESB Payload)
-#define UNIFYING_FRAME_PAIRING        0x5F
+#define UNIFYING_FRAME_PAIR_COMPLETE  0x0F
 #define UNIFYING_FRAME_KEEPALIVE      0x40
+#define UNIFYING_FRAME_SET_TIMEOUT    0x4F  // Also sent with step=0x06 on pairing completion
+#define UNIFYING_FRAME_WAKEUP_SHORT   0x50  // Sent to base_address:0x00 on wake from idle
+#define UNIFYING_FRAME_WAKEUP_LONG    0x51  // Long wake-up notification
+#define UNIFYING_FRAME_PAIRING        0x5F
+#define UNIFYING_FRAME_UNENC_KBD      0xC1  // Unencrypted 6KRO Keyboard (10 bytes)
 #define UNIFYING_FRAME_MOUSE_12BIT    0xC2  // Unencrypted Trackpad X/Y/Wheel/Buttons (10 bytes)
 #define UNIFYING_FRAME_MULTIMEDIA     0xC3  // Unencrypted 16-bit Consumer Media Keys (10 bytes)
 #define UNIFYING_FRAME_ENCRYPTED_KBD  0xD3  // AES-128 Encrypted 6KRO Keyboard (22 bytes)
 
 struct UnifyingPairedDevice {
   bool valid;
-  uint8_t rfAddr[5];      // Assigned 5-byte working RF address
+  uint8_t rfAddr[5];      // Assigned 5-byte working RF address (LSB-first for RF24)
   uint8_t aesKey[16];     // Derived 16-byte AES-128 Counter Mode key
-  uint8_t lastChannel;    // Last active RF channel index (0..23)
+  uint8_t lastChannel;    // Active RF channel index (0..24 in UNIFYING_CHANNELS)
 };
 
 // Verify trailing Logitech Unifying packet checksum: sum(bytes[0..len-1]) == 0 (mod 256)
@@ -871,23 +676,23 @@ static inline bool decryptUnifyingKeyboardFrame(
  * Target Hardware:
  *  - diybits / Waveshare ESP32-S3-Zero (ESP32-S3FH4R2 · Dual-Core 240MHz)
  *  - DKJNA 8-Pin NRF24L01+ 2.4 GHz Transceiver Module (NO Logitech USB Dongle Required!)
- *  - Target Tablet: Xiaomi Pad 7 (HyperOS / Android)
+ *  - Target Host : Any Bluetooth LE 5.0 HID Device (Android, iOS/iPadOS, Windows, macOS, Linux)
  *
  * CRITICAL WIRING SUMMARY (3.3V ONLY — NEVER WIRE NRF24 VCC TO 5V!):
- *  - NRF24 Pin 1 (GND - Bottom-Right Square Pad) -> ESP32-S3-Zero Pad GND (+ 10uF-47uF cap -)
- *  - NRF24 Pin 2 (VCC - 3.3V ONLY!) -> ESP32-S3-Zero Pad 3V3  (+ 10uF-47uF cap +)
- *  - NRF24 Pin 3 (CE)               -> ESP32-S3-Zero Pad GPIO ${config.nrfCeGpio}
- *  - NRF24 Pin 4 (CSN)              -> ESP32-S3-Zero Pad GPIO ${config.nrfCsnGpio}
- *  - NRF24 Pin 5 (SCK)              -> ESP32-S3-Zero Pad GPIO ${config.nrfSckGpio}
- *  - NRF24 Pin 6 (MOSI)             -> ESP32-S3-Zero Pad GPIO ${config.nrfMosiGpio}
- *  - NRF24 Pin 7 (MISO)             -> ESP32-S3-Zero Pad GPIO ${config.nrfMisoGpio}
- *  - NRF24 Pin 8 (IRQ)              -> ESP32-S3-Zero Pad GPIO ${config.nrfIrqGpio}
+ *  - NRF24 Pin 1 (GND - Black, Bottom-Right Square Pad) -> ESP32-S3-Zero Pad GND (+ 10uF-47uF cap -)
+ *  - NRF24 Pin 2 (VCC - Red, 3.3V ONLY!)                -> ESP32-S3-Zero Pad 3V3  (+ 10uF-47uF cap +)
+ *  - NRF24 Pin 3 (CE  - Orange)                         -> ESP32-S3-Zero Pad GPIO ${config.nrfCeGpio}
+ *  - NRF24 Pin 4 (CSN - Yellow)                         -> ESP32-S3-Zero Pad GPIO ${config.nrfCsnGpio}
+ *  - NRF24 Pin 5 (SCK - Green)                          -> ESP32-S3-Zero Pad GPIO ${config.nrfSckGpio}
+ *  - NRF24 Pin 6 (MOSI - Blue)                          -> ESP32-S3-Zero Pad GPIO ${config.nrfMosiGpio}
+ *  - NRF24 Pin 7 (MISO - Purple)                        -> ESP32-S3-Zero Pad GPIO ${config.nrfMisoGpio}
+ *  - NRF24 Pin 8 (IRQ - White)                          -> ESP32-S3-Zero Pad GPIO ${config.nrfIrqGpio}
  *
- * HOW TO PAIR YOUR K400 PLUS (ONE-TIME SETUP, SAVED TO NVS FLASH):
+ * HOW TO PAIR YOUR UNIFYING KEYBOARD (ONE-TIME SETUP, SAVED TO NVS FLASH):
  *  1. Hold the onboard 'B' (BOOT / GPIO 0) button for 2 seconds -> RGB LED turns MAGENTA.
- *  2. Turn your Logitech K400 Plus power switch OFF, wait 2 seconds, then turn it ON.
- *  3. S3-Zero completes the 3-step Unifying handshake, saves the AES-128 key to NVS Flash,
- *     and blinks GREEN. Pair "${config.bleDeviceName}" in Xiaomi Pad 7 Bluetooth settings!
+ *  2. Turn your Logitech Unifying keyboard power switch OFF, wait 2 seconds, then turn it ON.
+ *  3. S3-Zero completes the 4-stage Unifying handshake, saves the AES-128 key to NVS Flash,
+ *     and wakes BLE. Pair "${config.bleDeviceName}" in your device's Bluetooth settings!
  */
 
 #include <Arduino.h>
@@ -925,6 +730,8 @@ static inline bool decryptUnifyingKeyboardFrame(
 #define BLE_TX_POWER_LEVEL       ${pwrMacro}  // ${
       config.bleTxPowerDbm >= 0 ? `+${config.bleTxPowerDbm}` : config.bleTxPowerDbm
     } dBm
+#define BLE_ONLY_WHEN_KBD_ACTIVE ${config.bleOnlyWhenDeviceActive ? '1' : '0'}  // 1 = BLE silent when K400+ is OFF/idle (keeps tablet on-screen keyboard!)
+#define KBD_IDLE_DISCONNECT_MS   ${config.bleIdleDisconnectSec * 1000}UL // Auto-disconnect BLE after ${config.bleIdleDisconnectSec}s of K400+ silence
 #define TRACKPAD_SPEED_SCALE     ${config.trackpadSpeedMultiplier.toFixed(2)}f
 #define TRACKPAD_SCROLL_SCALE    ${(
       config.scrollMultiplier * (config.invertScroll ? -1 : 1)
@@ -941,15 +748,21 @@ static Preferences nvsStore;
 
 static QueueHandle_t hidPacketQueue   = nullptr;
 static SemaphoreHandle_t nrfIrqSem    = nullptr;
+static BLEServer* bleServer           = nullptr;
 static BLEHIDDevice* hidDevice        = nullptr;
 static BLECharacteristic* inputKbd    = nullptr;
 static BLECharacteristic* inputMouse  = nullptr;
 static BLECharacteristic* inputMedia  = nullptr;
 
-static volatile bool bleConnected     = false;
-static volatile bool pairingModeReq   = false;
-static volatile bool nrfRadioReady    = false;
-static UnifyingPairedDevice pairedDev = {};
+static volatile bool bleConnected          = false;
+static volatile bool bleAdvertising        = false;
+static volatile uint16_t bleConnId         = 0;
+static volatile bool kbdLinkActive         = false;
+static volatile unsigned long lastKbdRxMs  = 0;
+static volatile bool bleWakeRequested      = false;
+static volatile bool pairingModeReq        = false;
+static volatile bool nrfRadioReady         = false;
+static UnifyingPairedDevice pairedDev      = {};
 
 static inline void setStatusLed(uint8_t r, uint8_t g, uint8_t b) {
 #if ENABLE_RGB_DIAGNOSTICS
@@ -960,6 +773,24 @@ static inline void setStatusLed(uint8_t r, uint8_t g, uint8_t b) {
   neopixelWrite(ONBOARD_RGB_LED_GPIO, g, r, b);
   #endif
 #endif
+}
+
+static inline void updateStatusLedForLink() {
+  if (bleConnected) {
+    setStatusLed(0, RGB_MAX_BRIGHTNESS, 4); // Green = Bluetooth Host Connected
+  } else if (bleAdvertising) {
+    setStatusLed(0, 8, RGB_MAX_BRIGHTNESS); // Blue = Advertising BLE
+  } else {
+    setStatusLed(10, 4, 0);                 // Dim Amber = BLE Standby (On-Screen Keyboard Active)
+  }
+}
+
+static inline void notifyKbdActivity() {
+  lastKbdRxMs = millis();
+  if (!kbdLinkActive) {
+    kbdLinkActive = true;
+    bleWakeRequested = true;
+  }
 }
 
 static inline int8_t clampHidAxis(float val) {
@@ -975,7 +806,7 @@ void IRAM_ATTR onNrf24IrqFalling() {
 }
 
 // =============================================================================
-// 3. NVS PERSISTENCE FOR PAIRED K400 PLUS RF ADDRESS & AES-128 KEY
+// 3. NVS PERSISTENCE FOR PAIRED UNIFYING RF ADDRESS & AES-128 KEY
 // =============================================================================
 void loadPairedDeviceFromNvs() {
   nvsStore.begin("unifying", true);
@@ -984,6 +815,9 @@ void loadPairedDeviceFromNvs() {
     nvsStore.getBytes("addr", pairedDev.rfAddr, 5);
     nvsStore.getBytes("key",  pairedDev.aesKey, 16);
     pairedDev.lastChannel = nvsStore.getUChar("ch", 0);
+    if (pairedDev.lastChannel >= UNIFYING_CHANNEL_COUNT) {
+      pairedDev.lastChannel = 0;
+    }
   }
   nvsStore.end();
 }
@@ -998,21 +832,61 @@ void savePairedDeviceToNvs() {
 }
 
 // =============================================================================
-// 4. BLE 5.0 COMPOSITE HID SERVER (CORE 0 -> XIAOMI PAD 7)
+// 4. BLE 5.0 COMPOSITE HID SERVER (CORE 0 -> BLUETOOTH HOST)
 // =============================================================================
 class S3BleCallbacks : public BLEServerCallbacks {
   void onConnect(BLEServer* pServer) override {
-    bleConnected = true;
-    setStatusLed(0, RGB_MAX_BRIGHTNESS, 4); // Green = Xiaomi Pad 7 Linked
-    Serial.println("[BLE] Connected to Xiaomi Pad 7!");
+    bleConnected   = true;
+    bleAdvertising = false;
+    bleConnId      = pServer->getConnId();
+    updateStatusLedForLink();
+    Serial.println("[BLE] Connected to Bluetooth host!");
   }
   void onDisconnect(BLEServer* pServer) override {
-    bleConnected = false;
-    setStatusLed(0, 8, RGB_MAX_BRIGHTNESS); // Blue = Advertising
+    bleConnected   = false;
+    bleAdvertising = false;
+#if BLE_ONLY_WHEN_KBD_ACTIVE
+    if (kbdLinkActive) {
+      Serial.println("[BLE] Disconnected while keyboard active — restarting advertising...");
+      BLEDevice::getAdvertising()->start();
+      bleAdvertising = true;
+    } else {
+      BLEDevice::getAdvertising()->stop();
+      Serial.println("[BLE] Disconnected (keyboard OFF/idle) — BLE silent, on-screen keyboard restored!");
+    }
+#else
     Serial.println("[BLE] Disconnected — restarting advertising...");
-    BLEDevice::startAdvertising();
+    BLEDevice::getAdvertising()->start();
+    bleAdvertising = true;
+#endif
+    updateStatusLedForLink();
   }
 };
+
+void startBleBroadcastNow(const char* reason) {
+  if (!bleConnected && !bleAdvertising) {
+    BLEDevice::getAdvertising()->start();
+    bleAdvertising = true;
+    updateStatusLedForLink();
+    Serial.printf("[BLE] Advertising started (%s)\\n", reason);
+  }
+}
+
+void stopBleAndDisconnectNow(const char* reason) {
+  kbdLinkActive    = false;
+  bleWakeRequested = false;
+  if (bleAdvertising) {
+    BLEDevice::getAdvertising()->stop();
+    bleAdvertising = false;
+  }
+  if (bleConnected && bleServer) {
+    Serial.printf("[BLE] Disconnecting Bluetooth host (%s) -> on-screen keyboard returns!\\n", reason);
+    bleServer->disconnect(bleConnId);
+  } else {
+    Serial.printf("[BLE] Standby / BLE silent (%s)\\n", reason);
+  }
+  updateStatusLedForLink();
+}
 
 void initBleCompositeHid() {
   BLEDevice::init(BLE_DEVICE_NAME);
@@ -1022,10 +896,10 @@ void initBleCompositeHid() {
   esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_ADV,     BLE_TX_POWER_LEVEL);
   esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_SCAN,    BLE_TX_POWER_LEVEL);
 
-  BLEServer* pServer = BLEDevice::createServer();
-  pServer->setCallbacks(new S3BleCallbacks());
+  bleServer = BLEDevice::createServer();
+  bleServer->setCallbacks(new S3BleCallbacks());
 
-  hidDevice  = new BLEHIDDevice(pServer);
+  hidDevice  = new BLEHIDDevice(bleServer);
   inputKbd   = hidDevice->inputReport(REPORT_ID_KEYBOARD);
   inputMouse = hidDevice->inputReport(REPORT_ID_MOUSE);
   inputMedia = hidDevice->inputReport(REPORT_ID_CONSUMER);
@@ -1040,17 +914,32 @@ void initBleCompositeHid() {
   hidDevice->reportMap((uint8_t*)COMPOSITE_HID_REPORT_MAP, sizeof(COMPOSITE_HID_REPORT_MAP));
   hidDevice->startServices();
 
-  BLEAdvertising* pAdv = pServer->getAdvertising();
+  BLEAdvertising* pAdv = bleServer->getAdvertising();
   pAdv->setAppearance(HID_KEYBOARD);
   pAdv->addServiceUUID(hidDevice->hidService()->getUUID());
   pAdv->setScanResponse(true);
+#if BLE_ONLY_WHEN_KBD_ACTIVE
+  bleAdvertising = false;
+  Serial.printf("[BLE] On-Demand Mode ON: BLE silent until K400+ wakes/types (idle off=%lus; short-tap B to toggle).\\n",
+                (unsigned long)(KBD_IDLE_DISCONNECT_MS / 1000UL));
+#else
   pAdv->start();
+  bleAdvertising = true;
+  Serial.println("[BLE] Always-On Mode: Advertising immediately.");
+#endif
 }
 
 // =============================================================================
-// 5. DONGLE-LESS 3-STEP LOGITECH UNIFYING PAIRING HANDSHAKE (CORE 1)
+// 5. DONGLE-LESS 4-STAGE LOGITECH UNIFYING PAIRING HANDSHAKE (CORE 1)
 // =============================================================================
 void configureRadioForUnifying(const uint8_t addr[5], uint8_t rfChannel) {
+  // Listen simultaneously on:
+  //   Pipe 0: Device slot pipe (e.g. E7:A4:3C:71:01 -> LSB 01:71:3C:A4:E7)
+  //   Pipe 1: Receiver base pipe (e.g. E7:A4:3C:71:00 -> LSB 00:71:3C:A4:E7) for 0x50/0x51 wake-ups!
+  //   Pipe 2: 3-bit masked slot fallback if NVS still holds an older pre-fix slot byte > 0x06
+  uint8_t dongleAddrLsb[5] = { 0x00, addr[1], addr[2], addr[3], addr[4] };
+  uint8_t maskedSlot = static_cast<uint8_t>(addr[0] & 0x07);
+
   radio.stopListening();
   radio.setDataRate(RF24_2MBPS);
   radio.setCRCLength(RF24_CRC_16);
@@ -1058,12 +947,18 @@ void configureRadioForUnifying(const uint8_t addr[5], uint8_t rfChannel) {
   radio.setAutoAck(true);
   radio.enableDynamicPayloads();
   radio.enableAckPayload();
-  radio.setPALevel(RF24_PA_HIGH); // -6 dBm gives reliable ACK link to nearby K400+
+  radio.setPALevel(RF24_PA_HIGH); // -6 dBm gives reliable Auto-ACK link to nearby K400+
   radio.setChannel(rfChannel);
-  radio.closeReadingPipe(1);
-  radio.openReadingPipe(0, addr); // Same pipe index used during pairing
+  radio.openReadingPipe(0, addr);
+  radio.openReadingPipe(1, dongleAddrLsb);
+  if (maskedSlot != 0x00 && maskedSlot != addr[0]) {
+    uint8_t maskedAddrLsb[5] = { maskedSlot, addr[1], addr[2], addr[3], addr[4] };
+    radio.openReadingPipe(2, maskedAddrLsb);
+  } else {
+    radio.closeReadingPipe(2);
+  }
   radio.flush_rx();
-  radio.flush_tx(); // Clear any stale pairing ACK payloads
+  radio.flush_tx(); // Empty TX FIFO -> NRF24 sends clean bare hardware Auto-ACKs in live mode
   radio.startListening();
 }
 
@@ -1077,6 +972,7 @@ void configureRadioForPairing(uint8_t rfChannel) {
   radio.enableAckPayload();
   radio.setPALevel(RF24_PA_HIGH);
   radio.setChannel(rfChannel);
+  radio.closeReadingPipe(2);
   // Pipe 1 (LSB-first) is the confirmed Logitech Unifying pairing address order on RF24
   radio.openReadingPipe(0, UNIFYING_PAIRING_ADDR);
   radio.openReadingPipe(1, UNIFYING_PAIRING_ADDR_LSB);
@@ -1095,6 +991,7 @@ void openPairingPipesDualAck(const uint8_t pipe0Addr[5],
                              uint8_t rfChannel) {
   radio.stopListening();
   radio.setChannel(rfChannel);
+  radio.closeReadingPipe(2);
   radio.openReadingPipe(0, pipe0Addr);
   radio.openReadingPipe(1, pipe1Addr);
   radio.flush_tx();
@@ -1135,8 +1032,9 @@ void queueDualPipeAck(const uint8_t* pipe0Ack, uint8_t pipe0Len,
 
 bool runUnifyingPairingSequence() {
   setStatusLed(RGB_MAX_BRIGHTNESS, 0, RGB_MAX_BRIGHTNESS); // Magenta = Pairing Mode
-  uint8_t newAddr[5]             = { 0xE7, 0xA4, 0x3C, 0x71, 0x01 }; // MSB/natural order (updated from 5F 01)
-  uint8_t newAddrLsb[5]          = { 0x01, 0x71, 0x3C, 0xA4, 0xE7 }; // Reversed solely for TMRh20 RF24 pipe
+  // Assign valid Unifying Receiver Base Address (E7:A4:3C:71) + Device Slot 0x01 (must be 0x01..0x06!)
+  const uint8_t newAddr[5]       = { 0xE7, 0xA4, 0x3C, 0x71, 0x01 }; // MSB/natural order
+  const uint8_t newAddrLsb[5]    = { 0x01, 0x71, 0x3C, 0xA4, 0xE7 }; // Reversed for TMRh20 RF24 pipe
   const uint16_t receiverPid     = 0x8808;
   const uint32_t receiverCrypto  = 0x1A2B3C4DUL;
   uint16_t devicePid             = 0;
@@ -1174,39 +1072,67 @@ bool runUnifyingPairingSequence() {
   stage3AckBuf[2] = 0x03;
   unifyingSetChecksum(stage3AckBuf, 22);
 
-  uint8_t chIdx = 0;
-  uint8_t curCh = UNIFYING_CHANNELS[chIdx];
+  uint8_t pairChIdx = 0;
+  uint8_t curCh = UNIFYING_PAIRING_CHANNELS[pairChIdx];
   configureRadioForPairing(curCh);
-  // Pre-load empty/placeholder 1F 01 on both pipes before first 5F 01 arrives
   queueDualPipeAck(stage1AckBuf, 22, stage1AckBuf, 22);
 
   printRadioDiagnostics("PAIR");
-  Serial.println("[PAIR] Sweeping all 24 Unifying channels (5..74) every ~45ms...");
-  Serial.println("[PAIR] Keep-alive mode: Pipe 1 stays open on BB:0A:DC:A5:75 to serve 1F 01 on 40 01!");
+  Serial.println("[PAIR] Sweeping 11 official Unifying pairing channels every 40ms...");
+  Serial.println("[PAIR] Assigning valid Unifying Slot 0x01 (E7:A4:3C:71:01) + Base 0x00 (E7:A4:3C:71:00)!");
 
   unsigned long startMs      = millis();
   unsigned long lastHopMs    = startMs;
   unsigned long lastBeatMs   = startMs;
   unsigned long stageStartMs = startMs;
+  unsigned long ka4003Ms     = 0;
   unsigned long rxCount      = 0;
-  uint8_t stage              = 1; // 1=wait 5F 01, 2=wait 40 01/5F 02, 3=wait 40 02/5F 03, 4=wait 40 03/0F 06
-  uint8_t matchedChIdx       = 0;
+  uint8_t stage              = 1; // 1=wait 5F 01, 2=wait 40 01/5F 02, 3=wait 40 02/5F 03, 4=wait 40 03 -> 4F 06
+  uint8_t matchedChIdx       = unifyingChannelToIndex(curCh);
   bool gotKeepAlive4001      = false;
+  bool gotKeepAlive4003      = false;
   uint16_t loopTicks         = 0;
+
+  auto finalizePairing = [&](const char* reasonTag) -> bool {
+    memcpy(pairedDev.rfAddr, newAddrLsb, 5);
+    deriveUnifyingAesKey(
+      newAddr,
+      devicePid,
+      receiverPid,
+      deviceCrypto,
+      receiverCrypto,
+      pairedDev.aesKey
+    );
+    pairedDev.valid = true;
+    pairedDev.lastChannel = matchedChIdx;
+    savePairedDeviceToNvs();
+
+    Serial.printf("[PAIR] Stage 4 complete (%s)! newAddr=%02X:%02X:%02X:%02X:%02X devPid=0x%04X devCrypto=0x%08lX ch=%u\\n",
+                  reasonTag,
+                  newAddr[0], newAddr[1], newAddr[2], newAddr[3], newAddr[4],
+                  devicePid, static_cast<unsigned long>(deviceCrypto),
+                  UNIFYING_CHANNELS[matchedChIdx]);
+    printHexLine("AESKEY", pairedDev.aesKey, 16);
+    return true;
+  };
 
   while (millis() - startMs < 25000) {
     unsigned long nowMs = millis();
 
-    // Stage 1: sweep all 24 Unifying channels continuously
-    if (stage == 1 && (nowMs - lastHopMs >= 45)) {
-      chIdx = (chIdx + 1) % 24;
-      curCh = UNIFYING_CHANNELS[chIdx];
+    // Stage 4 grace completion if 40 03 was served and 400ms passed without an explicit 4F 06 / 0F 06
+    if (stage == 4 && gotKeepAlive4003 && (nowMs - ka4003Ms >= 400)) {
+      return finalizePairing("40 03 + 400ms grace");
+    }
+
+    // Stage 1: sweep the 11 official Unifying receiver pairing channels continuously
+    if (stage == 1 && (nowMs - lastHopMs >= 40)) {
+      pairChIdx = (pairChIdx + 1) % UNIFYING_PAIRING_CHANNEL_COUNT;
+      curCh = UNIFYING_PAIRING_CHANNELS[pairChIdx];
       radio.setChannel(curCh);
       lastHopMs = nowMs;
     }
 
-    // Stage 2: hold matched channel for 1200ms while waiting for 40 01 keep-alive & 5F 02.
-    // Sweep after 1200ms; fall back to Stage 1 after 5s if still silent.
+    // Stage 2: hold matched channel for 1500ms while waiting for 40 01 keep-alive & 5F 02.
     if (stage == 2) {
       unsigned long stageAgeMs = nowMs - stageStartMs;
       if (stageAgeMs > 5000) {
@@ -1217,9 +1143,9 @@ bool runUnifyingPairingSequence() {
         lastHopMs = nowMs;
         openPairingPipesDualAck(UNIFYING_PAIRING_ADDR, stage1AckBuf, 22,
                                 UNIFYING_PAIRING_ADDR_LSB, stage1AckBuf, 22, curCh);
-      } else if (stageAgeMs > 1200 && (nowMs - lastHopMs >= 45)) {
-        chIdx = (chIdx + 1) % 24;
-        curCh = UNIFYING_CHANNELS[chIdx];
+      } else if (stageAgeMs > 1500 && (nowMs - lastHopMs >= 40)) {
+        pairChIdx = (pairChIdx + 1) % UNIFYING_PAIRING_CHANNEL_COUNT;
+        curCh = UNIFYING_PAIRING_CHANNELS[pairChIdx];
         radio.setChannel(curCh);
         lastHopMs = nowMs;
       }
@@ -1244,15 +1170,10 @@ bool runUnifyingPairingSequence() {
       lastHopMs = nowMs;
 
       if (stage == 1 && len >= 22 && rxBuf[1] == UNIFYING_FRAME_PAIRING && rxBuf[2] == 0x01) {
-        // Mirror device's rxBuf[0] and proposed 5-byte address rxBuf[3..7] into 1F 01 ACK payload!
-        // Keep Pipe 1 open on UNIFYING_PAIRING_ADDR_LSB so the K400+ can fetch 1F 01 via 40 01 keep-alive,
-        // while simultaneously opening Pipe 0 on newAddrLsb to catch 5F 02 immediately!
-        matchedChIdx = chIdx;
-        for (int i = 0; i < 5; i++) {
-          newAddr[i]    = rxBuf[3 + i];
-          newAddrLsb[i] = rxBuf[7 - i];
-        }
+        // Echo device's pairing request ID (rxBuf[0]) and assign valid Unifying Slot 0x01 (E7:A4:3C:71:01)!
+        matchedChIdx = unifyingChannelToIndex(curCh);
         stage1AckBuf[0] = rxBuf[0];
+        stage1AckBuf[8] = rxBuf[8] ? rxBuf[8] : 0x08;
         memcpy(&stage1AckBuf[3], newAddr, 5);
         unifyingSetChecksum(stage1AckBuf, 22);
         devicePid = (static_cast<uint16_t>(rxBuf[9]) << 8) | rxBuf[10];
@@ -1266,12 +1187,10 @@ bool runUnifyingPairingSequence() {
         Serial.printf("[RX #%lu ch=%u pipe=%u len=%u] ", rxCount, curCh, pipeNum, len);
         for (uint8_t i = 0; i < len; i++) Serial.printf("%02X ", rxBuf[i]);
         Serial.println();
-        Serial.printf("[PAIR] Got 5F 01 on ch=%u (devPid=0x%04X)! Pipe1=PAIRING, Pipe0=newAddr(%02X:%02X:%02X:%02X:%02X)\\n",
+        Serial.printf("[PAIR] Got 5F 01 on ch=%u (devPid=0x%04X)! Assigning Slot 0x01 (%02X:%02X:%02X:%02X:%02X)\\n",
                       curCh, devicePid, newAddr[0], newAddr[1], newAddr[2], newAddr[3], newAddr[4]);
         printHexLine("TX-ACK1", stage1AckBuf, 22);
       } else if (stage == 2 && rxBuf[1] == UNIFYING_FRAME_KEEPALIVE && rxBuf[2] == 0x01) {
-        // K400+ just polled BB:0A:DC:A5:75 with 40 01 -> NRF24 just sent stage1AckBuf (1F 01)!
-        // Reload both pipes right away in case it sends another 40 01 or immediately sends 5F 02.
         gotKeepAlive4001 = true;
         stageStartMs = millis();
         queueDualPipeAck(stage2AckBuf, 22, stage1AckBuf, 22);
@@ -1281,8 +1200,7 @@ bool runUnifyingPairingSequence() {
         Serial.println();
         Serial.println("[PAIR] Served 1F 01 on 40 01 keep-alive! Waiting for 5F 02 on Pipe0...");
       } else if (stage == 2 && len >= 22 && rxBuf[1] == UNIFYING_FRAME_PAIRING && rxBuf[2] == 0x02) {
-        // Stage 2 received on newAddrLsb! Capture big-endian deviceCrypto from rxBuf[3..6].
-        matchedChIdx = chIdx;
+        matchedChIdx = unifyingChannelToIndex(curCh);
         deviceCrypto = (static_cast<uint32_t>(rxBuf[3]) << 24) |
                        (static_cast<uint32_t>(rxBuf[4]) << 16) |
                        (static_cast<uint32_t>(rxBuf[5]) << 8)  |
@@ -1312,6 +1230,7 @@ bool runUnifyingPairingSequence() {
         unifyingSetChecksum(stage3AckBuf, 22);
         queueSinglePipeAck(0, stage3AckBuf, 22);
         stage = 4;
+        gotKeepAlive4003 = false;
         stageStartMs = millis();
 
         Serial.printf("[RX #%lu ch=%u pipe=%u len=%u] ", rxCount, curCh, pipeNum, len);
@@ -1319,38 +1238,34 @@ bool runUnifyingPairingSequence() {
         Serial.println();
         Serial.printf("[PAIR] GOT 5F 03 on ch=%u pipe=%u! Queued 1F 03!\\n", curCh, pipeNum);
         printHexLine("TX-ACK3", stage3AckBuf, 22);
-      } else if (stage == 4 && ((rxBuf[1] == 0x0F && rxBuf[2] == 0x06) ||
-                                (rxBuf[1] == UNIFYING_FRAME_PAIRING && rxBuf[2] == 0x03 && len == 5) ||
-                                rxBuf[1] == UNIFYING_FRAME_KEEPALIVE ||
-                                rxBuf[1] == UNIFYING_FRAME_ENCRYPTED_KBD ||
-                                rxBuf[1] == UNIFYING_FRAME_MOUSE_12BIT)) {
-        memcpy(pairedDev.rfAddr, newAddrLsb, 5);
-        deriveUnifyingAesKey(
-          newAddr,
-          devicePid,
-          receiverPid,
-          deviceCrypto,
-          receiverCrypto,
-          pairedDev.aesKey
-        );
-        pairedDev.valid = true;
-        pairedDev.lastChannel = matchedChIdx;
-        savePairedDeviceToNvs();
+      } else if (stage == 4 && rxBuf[1] == UNIFYING_FRAME_KEEPALIVE && rxBuf[2] == 0x03) {
+        // K400+ just received 1F 03 on its 40 03 keep-alive! Flush TX FIFO now so its upcoming
+        // 4F 06 / 0F 06 pair-complete packet gets a clean bare hardware Auto-ACK without interruption.
+        gotKeepAlive4003 = true;
+        ka4003Ms = millis();
+        radio.flush_tx();
 
         Serial.printf("[RX #%lu ch=%u pipe=%u len=%u] ", rxCount, curCh, pipeNum, len);
         for (uint8_t i = 0; i < len; i++) Serial.printf("%02X ", rxBuf[i]);
         Serial.println();
-        Serial.printf("[PAIR] Stage 4 complete! newAddr=%02X:%02X:%02X:%02X:%02X devPid=0x%04X devCrypto=0x%08lX ch=%u\\n",
-                      newAddr[0], newAddr[1], newAddr[2], newAddr[3], newAddr[4],
-                      devicePid, static_cast<unsigned long>(deviceCrypto), curCh);
-        printHexLine("AESKEY", pairedDev.aesKey, 16);
-        return true;
+        Serial.println("[PAIR] Served 1F 03 on 40 03! Waiting for final 4F 06 / 0F 06 pair-complete...");
+      } else if (stage == 4 && (((rxBuf[1] == UNIFYING_FRAME_PAIR_COMPLETE || rxBuf[1] == UNIFYING_FRAME_SET_TIMEOUT) && rxBuf[2] == 0x06) ||
+                                rxBuf[1] == UNIFYING_FRAME_WAKEUP_SHORT ||
+                                rxBuf[1] == UNIFYING_FRAME_WAKEUP_LONG ||
+                                rxBuf[1] == UNIFYING_FRAME_ENCRYPTED_KBD ||
+                                rxBuf[1] == UNIFYING_FRAME_UNENC_KBD ||
+                                rxBuf[1] == UNIFYING_FRAME_MOUSE_12BIT ||
+                                rxBuf[1] == UNIFYING_FRAME_MULTIMEDIA)) {
+        Serial.printf("[RX #%lu ch=%u pipe=%u len=%u] ", rxCount, curCh, pipeNum, len);
+        for (uint8_t i = 0; i < len; i++) Serial.printf("%02X ", rxBuf[i]);
+        Serial.println();
+        return finalizePairing("got 4F 06 / live frame");
       } else {
-        // Always re-arm current ACK payload so we never go silent on unexpected retries
+        // Always re-arm current ACK payload during stages 1..3 (or stage 4 prior to 40 03)
         if (stage == 1) queueDualPipeAck(stage1AckBuf, 22, stage1AckBuf, 22);
         else if (stage == 2) queueDualPipeAck(stage2AckBuf, 22, stage1AckBuf, 22);
         else if (stage == 3) queueSinglePipeAck(0, stage2AckBuf, 22);
-        else if (stage == 4) queueSinglePipeAck(0, stage3AckBuf, 22);
+        else if (stage == 4 && !gotKeepAlive4003) queueSinglePipeAck(0, stage3AckBuf, 22);
 
         Serial.printf("[RX #%lu ch=%u pipe=%u len=%u] ", rxCount, curCh, pipeNum, len);
         for (uint8_t i = 0; i < len; i++) Serial.printf("%02X ", rxBuf[i]);
@@ -1378,24 +1293,29 @@ bool runUnifyingPairingSequence() {
 // =============================================================================
 // 6. CORE 1 REAL-TIME NRF24L01+ UNIFYING RECEIVER & AES-128 DECODER TASK
 // =============================================================================
-void handleUnifyingRfPayload(const uint8_t* buf, uint8_t len, uint8_t rfCh) {
+void handleUnifyingRfPayload(const uint8_t* buf, uint8_t len, uint8_t rfCh, uint8_t pipeNum) {
   if (len < 2) return;
   bool csumOk = unifyingVerifyChecksum(buf, len);
   uint8_t frameType = buf[1];
   static unsigned long lastKaLogMs = 0;
 
+  if (csumOk) {
+    // Any valid K400+ RF packet (wake-up, keep-alive, key, trackpad, media) keeps BLE awake
+    notifyKbdActivity();
+  }
+
   // Print every live frame (throttle 0x40 keep-alives to once per 2s so Serial stays readable)
   if (frameType == UNIFYING_FRAME_KEEPALIVE) {
     if (millis() - lastKaLogMs >= 2000) {
       lastKaLogMs = millis();
-      Serial.printf("[LIVE-KA ch=%u len=%u csum=%d] ", rfCh, len, csumOk ? 1 : 0);
+      Serial.printf("[LIVE-KA ch=%u pipe=%u len=%u csum=%d] ", rfCh, pipeNum, len, csumOk ? 1 : 0);
       for (uint8_t i = 0; i < len; i++) Serial.printf("%02X ", buf[i]);
       Serial.println();
     }
     return;
   }
 
-  Serial.printf("[LIVE ch=%u type=0x%02X len=%u csum=%d] ", rfCh, frameType, len, csumOk ? 1 : 0);
+  Serial.printf("[LIVE ch=%u pipe=%u type=0x%02X len=%u csum=%d] ", rfCh, pipeNum, frameType, len, csumOk ? 1 : 0);
   for (uint8_t i = 0; i < len; i++) Serial.printf("%02X ", buf[i]);
   Serial.println();
 
@@ -1412,8 +1332,18 @@ void handleUnifyingRfPayload(const uint8_t* buf, uint8_t len, uint8_t rfCh) {
                     pkt.payload[0], pkt.payload[2], pkt.payload[3], bleConnected ? 1 : 0);
       xQueueSend(hidPacketQueue, &pkt, 0);
     } else {
-      Serial.println("[HID-KBD] REJECTED: decrypted check byte != 0xC9 (hold B 2s to re-pair with updated key derivation)");
+      Serial.println("[HID-KBD] REJECTED: decrypted check byte != 0xC9 (hold B 2s to re-pair)");
     }
+  } else if (frameType == UNIFYING_FRAME_UNENC_KBD && len >= 10) {
+    // 0xC1: Unencrypted 6KRO Keyboard Fallback
+    pkt.reportId   = REPORT_ID_KEYBOARD;
+    pkt.length     = 8;
+    pkt.payload[0] = buf[2];
+    pkt.payload[1] = 0x00;
+    for (int i = 0; i < 6; i++) pkt.payload[2 + i] = buf[3 + i];
+    Serial.printf("[HID-KBD-RAW] mod=0x%02X k1=0x%02X (ble=%d)\\n",
+                  pkt.payload[0], pkt.payload[2], bleConnected ? 1 : 0);
+    xQueueSend(hidPacketQueue, &pkt, 0);
   } else if (frameType == UNIFYING_FRAME_MOUSE_12BIT && len >= 10) {
     // 0xC2: Unencrypted K400 Plus Trackpad (Buttons + 12-bit Signed X/Y + Wheel)
     uint8_t buttons = buf[2] & 0x1F;
@@ -1461,25 +1391,27 @@ void nrf24ReceiverTaskCore1(void* pvParameters) {
   nrfRadioReady = true;
   Serial.println("[NRF24] OK: NRF24L01+ detected over FSPI!");
   printRadioDiagnostics("NRF24");
-  setStatusLed(bleConnected ? 0 : 0, bleConnected ? RGB_MAX_BRIGHTNESS : 8, bleConnected ? 4 : RGB_MAX_BRIGHTNESS);
+  updateStatusLedForLink();
 
   pinMode(NRF_IRQ_GPIO, INPUT_PULLUP);
   attachInterrupt(digitalPinToInterrupt(NRF_IRQ_GPIO), onNrf24IrqFalling, FALLING);
 
   if (pairedDev.valid) {
     configureRadioForUnifying(pairedDev.rfAddr, UNIFYING_CHANNELS[pairedDev.lastChannel]);
-    Serial.printf("[NRF24] Loaded paired K400+ from NVS: rfAddr(LSB)=%02X:%02X:%02X:%02X:%02X ch=%u\\n",
+    Serial.printf("[NRF24] Loaded paired K400+ from NVS: Pipe0(dev)=%02X:%02X:%02X:%02X:%02X Pipe1(base)=00:%02X:%02X:%02X:%02X ch=%u\\n",
                   pairedDev.rfAddr[0], pairedDev.rfAddr[1], pairedDev.rfAddr[2],
-                  pairedDev.rfAddr[3], pairedDev.rfAddr[4], UNIFYING_CHANNELS[pairedDev.lastChannel]);
+                  pairedDev.rfAddr[3], pairedDev.rfAddr[4],
+                  pairedDev.rfAddr[1], pairedDev.rfAddr[2], pairedDev.rfAddr[3], pairedDev.rfAddr[4],
+                  UNIFYING_CHANNELS[pairedDev.lastChannel]);
+    if (pairedDev.rfAddr[0] < 0x01 || pairedDev.rfAddr[0] > 0x06) {
+      Serial.printf("[NRF24] NOTE: Stored NVS slot 0x%02X is outside Unifying slots 0x01..0x06 (Pipe2 fallback 0x%02X open). Hold 'B' for 2s to re-pair cleanly on Slot 0x01!\\n",
+                    pairedDev.rfAddr[0], static_cast<uint8_t>(pairedDev.rfAddr[0] & 0x07));
+    }
   }
 
   uint8_t rxBuf[32];
-  unsigned long lastRxMs = millis();
   unsigned long lastLiveBeatMs = millis();
   unsigned long liveRxTotal = 0;
-  bool scanningChannels = false;
-  uint8_t scanStep = 0;
-  unsigned long lastScanHopMs = 0;
 
   while (true) {
     if (pairingModeReq) {
@@ -1487,58 +1419,45 @@ void nrf24ReceiverTaskCore1(void* pvParameters) {
       Serial.println("[PAIR] Entering 25s Unifying Pairing Mode (LED = Magenta). Switch K400+ OFF -> ON close to NRF24L01+...");
       if (runUnifyingPairingSequence()) {
         configureRadioForUnifying(pairedDev.rfAddr, UNIFYING_CHANNELS[pairedDev.lastChannel]);
-        setStatusLed(0, RGB_MAX_BRIGHTNESS, 4);
+        notifyKbdActivity(); // Immediately wake BLE advertising so Bluetooth host links right after pairing
+        updateStatusLedForLink();
         liveRxTotal = 0;
-        scanningChannels = false;
-        lastRxMs = millis();
         lastLiveBeatMs = millis();
-        Serial.printf("[PAIR] SUCCESS! Pinned live on Pipe0 rfAddr(LSB)=%02X:%02X:%02X:%02X:%02X ch=%u\\n",
+        Serial.printf("[PAIR] SUCCESS! Pinned live on ch=%u | Pipe0(slot)=%02X:%02X:%02X:%02X:%02X + Pipe1(base)=00:%02X:%02X:%02X:%02X\\n",
+                      UNIFYING_CHANNELS[pairedDev.lastChannel],
                       pairedDev.rfAddr[0], pairedDev.rfAddr[1], pairedDev.rfAddr[2],
-                      pairedDev.rfAddr[3], pairedDev.rfAddr[4], UNIFYING_CHANNELS[pairedDev.lastChannel]);
+                      pairedDev.rfAddr[3], pairedDev.rfAddr[4],
+                      pairedDev.rfAddr[1], pairedDev.rfAddr[2], pairedDev.rfAddr[3], pairedDev.rfAddr[4]);
         Serial.println("[LIVE] Type keys, swipe the trackpad, or press Volume Up — raw RF packets will print below...");
       } else {
         Serial.println("[PAIR] Hold B for 2s to try again.");
-        setStatusLed(0, bleConnected ? RGB_MAX_BRIGHTNESS : 8, bleConnected ? 4 : RGB_MAX_BRIGHTNESS);
+        updateStatusLedForLink();
       }
     }
 
     if (pairedDev.valid) {
-      // Stay pinned on the paired channel! Only do a rapid 8ms/ch recovery sweep after 15s of silence.
-      if (xSemaphoreTake(nrfIrqSem, pdMS_TO_TICKS(2)) == pdTRUE || radio.available()) {
-        while (radio.available()) {
+      // Stay stationarily pinned on the paired Unifying anchor channel with both Device Slot (Pipe 0)
+      // and Receiver Base 0x00 (Pipe 1) open. When the K400+ wakes from idle, it transmits directly
+      // on this channel (or sweeps all 25 Unifying channels until our stationary pipe Auto-ACKs it).
+      uint8_t pipeNum = 0;
+      if (xSemaphoreTake(nrfIrqSem, pdMS_TO_TICKS(2)) == pdTRUE || radio.available(&pipeNum)) {
+        while (radio.available(&pipeNum)) {
           uint8_t len = radio.getDynamicPayloadSize();
           if (len == 0 || len > 32) { radio.flush_rx(); break; }
           radio.read(rxBuf, len);
-          lastRxMs = millis();
           liveRxTotal++;
-          if (scanningChannels) {
-            scanningChannels = false;
-            savePairedDeviceToNvs();
-            Serial.printf("[LIVE] Locked onto active channel ch=%u!\\n",
-                          UNIFYING_CHANNELS[pairedDev.lastChannel]);
-          }
-          handleUnifyingRfPayload(rxBuf, len, UNIFYING_CHANNELS[pairedDev.lastChannel]);
-        }
-      } else if (!scanningChannels && (millis() - lastRxMs > 15000)) {
-        // After 15s of complete silence, run one fast 24-channel sweep (~192ms total)
-        scanningChannels = true;
-        scanStep = 0;
-        lastScanHopMs = millis();
-      } else if (scanningChannels && (millis() - lastScanHopMs >= 8)) {
-        lastScanHopMs = millis();
-        pairedDev.lastChannel = (pairedDev.lastChannel + 1) % 24;
-        radio.setChannel(UNIFYING_CHANNELS[pairedDev.lastChannel]);
-        if (++scanStep >= 24) {
-          // Full 24-channel lap complete -> return to pinned channel for another 15s dwell
-          scanningChannels = false;
-          lastRxMs = millis();
+          handleUnifyingRfPayload(rxBuf, len, UNIFYING_CHANNELS[pairedDev.lastChannel], pipeNum);
         }
       }
 
       if (millis() - lastLiveBeatMs >= 5000) {
         lastLiveBeatMs = millis();
-        Serial.printf("[LIVE-STAT] total_rx=%lu pinned_ch=%u ble=%d\\n",
-                      liveRxTotal, UNIFYING_CHANNELS[pairedDev.lastChannel], bleConnected ? 1 : 0);
+        Serial.printf("[LIVE-STAT] total_rx=%lu pinned_ch=%u ble=%d adv=%d kbd=%d\\n",
+                      liveRxTotal,
+                      UNIFYING_CHANNELS[pairedDev.lastChannel],
+                      bleConnected ? 1 : 0,
+                      bleAdvertising ? 1 : 0,
+                      kbdLinkActive ? 1 : 0);
       }
     } else {
       vTaskDelay(pdMS_TO_TICKS(20));
@@ -1560,7 +1479,7 @@ void setup() {
 
   loadPairedDeviceFromNvs();
   initBleCompositeHid();
-  setStatusLed(0, 8, RGB_MAX_BRIGHTNESS); // Blue = Advertising BLE
+  updateStatusLedForLink();
 
   // Pin Real-Time NRF24L01+ Unifying Receiver + AES-128 Decoder to Core 1
   xTaskCreatePinnedToCore(
@@ -1575,24 +1494,47 @@ void setup() {
 }
 
 void loop() {
-  // Detect 2-second hold on onboard 'B' (GPIO 0) button to enter K400+ Pairing Mode
+  // Onboard 'B' (GPIO 0) button:
+  //  - Hold >= 2.0s : Enter K400+ Unifying Pairing Mode (Magenta LED)
+  //  - Short tap    : In On-Demand BLE Mode, toggle BLE Wake / Standby immediately
   static unsigned long btnDownMs = 0;
-  static bool btnTriggered = false;
+  static bool btnLongTriggered = false;
   if (digitalRead(ONBOARD_BOOT_BTN_GPIO) == LOW) {
     if (btnDownMs == 0) btnDownMs = millis();
-    if (!btnTriggered && millis() - btnDownMs > 2000) {
-      btnTriggered = true;
+    if (!btnLongTriggered && millis() - btnDownMs >= 2000) {
+      btnLongTriggered = true;
       if (nrfRadioReady) {
         pairingModeReq = true;
-        Serial.println("[BTN] B held 2s -> triggering pairing mode.");
+        Serial.println("[BTN] B held 2s -> triggering K400+ pairing mode.");
       } else {
         Serial.println("[BTN] B held 2s, but NRF24L01+ is not detected yet! Fix wiring/power first.");
       }
     }
   } else {
+#if BLE_ONLY_WHEN_KBD_ACTIVE
+    if (btnDownMs > 0 && !btnLongTriggered && (millis() - btnDownMs >= 40)) {
+      if (bleConnected || bleAdvertising || kbdLinkActive) {
+        stopBleAndDisconnectNow("B button short-tap -> Standby");
+      } else {
+        notifyKbdActivity();
+        startBleBroadcastNow("B button short-tap -> Manual Wake");
+      }
+    }
+#endif
     btnDownMs = 0;
-    btnTriggered = false;
+    btnLongTriggered = false;
   }
+
+#if BLE_ONLY_WHEN_KBD_ACTIVE
+  // Core 0 safely handles BLE advertising wake & idle auto-disconnect
+  if (bleWakeRequested) {
+    bleWakeRequested = false;
+    startBleBroadcastNow("K400+ RF activity");
+  }
+  if (kbdLinkActive && (millis() - lastKbdRxMs >= KBD_IDLE_DISCONNECT_MS)) {
+    stopBleAndDisconnectNow("K400+ idle/OFF timeout");
+  }
+#endif
 
   HidBridgePacket pkt;
   if (xQueueReceive(hidPacketQueue, &pkt, pdMS_TO_TICKS(5)) == pdTRUE) {
@@ -1608,7 +1550,7 @@ void loop() {
         inputMedia->setValue(pkt.payload, pkt.length);
         inputMedia->notify();
       }
-      setStatusLed(0, RGB_MAX_BRIGHTNESS, 4);
+      updateStatusLedForLink();
     }
   }
 }
@@ -1667,26 +1609,18 @@ lib_deps =
     ];
   }
 
-  // Direct-Wired USB Dongle / Native USB-C OTG Sketch
+  // Native USB-C OTG Y-Splitter Sketch (12 Mbps Full-Speed Hardware Host)
   const mainUsbSketch = `/**
  * esp32_s3_zero_unifying_bridge.ino
  * Target Board: diybits / Waveshare ESP32-S3-Zero (ESP32-S3FH4R2 Dual-Core 240MHz)
  * Input Device: Logitech USB Type-A Unifying Receiver (046D:C52B) + Logitech K400 Plus
- * Target Host : Xiaomi Pad 7 (HyperOS / Android BLE 5.0 Composite HID)
+ * Target Host : Any Bluetooth LE 5.0 HID Device (Android, iOS/iPadOS, Windows, macOS, Linux)
  *
- * WIRING SUMMARY (${isSoftHost ? '4-Wire Side-Pad Solder Mode' : 'Native USB-C OTG Mode'}):
- *  - Unifying USB-A Pin 1 (+5V Red)    -> ESP32-S3-Zero Pad 5V  (Top-Left #1)
- *  - Unifying USB-A Pin 4 (GND Black)  -> ESP32-S3-Zero Pad GND (Top-Left #2)
- *  - Unifying USB-A Pin 2 (D- White)   -> ${
-   isSoftHost
-     ? `ESP32-S3-Zero Pad GPIO ${config.dMinusGpio}`
-     : 'USB-C Receptacle D- (Internal GPIO 19)'
- }
- *  - Unifying USB-A Pin 3 (D+ Green)   -> ${
-   isSoftHost
-     ? `ESP32-S3-Zero Pad GPIO ${config.dPlusGpio}`
-     : 'USB-C Receptacle D+ (Internal GPIO 20)'
- }
+ * WIRING SUMMARY (Native USB-C OTG Mode — Powered USB-C OTG Y-Splitter, Zero Soldering):
+ *  - Y-Splitter USB-C Male Plug -> ESP32-S3-Zero USB-C Port (5V Power + GPIO 19/20 Full-Speed Host)
+ *  - Y-Splitter USB-A Female    -> Logitech Unifying USB-A Receiver (046D:C52B · 12 Mbps)
+ *  - Y-Splitter Power-In Port   -> 5V Wall Charger / Power Bank (feeds BOTH S3-Zero and dongle)
+ *  - Output to Bluetooth Host   -> 100% Wireless Bluetooth LE 5.0 Composite HID
  */
 
 #include <Arduino.h>
@@ -1703,13 +1637,16 @@ lib_deps =
 #include "esp_bt.h"
 #include "driver/gpio.h"
 #include "ble_composite_hid.h"
-${isSoftHost ? '#include <ESP32-USB-Soft-Host.h>' : '#include "usb/usb_host.h"'}
+#include "usb/usb_host.h"
 
 #define BLE_DEVICE_NAME          "${config.bleDeviceName}"
 #define BLE_TX_POWER_LEVEL       ${pwrMacro}
-#define USB_D_MINUS_GPIO         ${isSoftHost ? config.dMinusGpio : 19}
-#define USB_D_PLUS_GPIO          ${isSoftHost ? config.dPlusGpio : 20}
+#define BLE_ONLY_WHEN_KBD_ACTIVE ${config.bleOnlyWhenDeviceActive ? '1' : '0'}
+#define KBD_IDLE_DISCONNECT_MS   ${config.bleIdleDisconnectSec * 1000}UL
+#define USB_D_MINUS_GPIO         19
+#define USB_D_PLUS_GPIO          20
 #define ONBOARD_RGB_LED_GPIO     21
+#define ONBOARD_BOOT_BTN_GPIO    0
 #define TRACKPAD_SPEED_SCALE     ${config.trackpadSpeedMultiplier.toFixed(2)}f
 #define TRACKPAD_SCROLL_SCALE    ${(
     config.scrollMultiplier * (config.invertScroll ? -1 : 1)
@@ -1718,11 +1655,17 @@ ${isSoftHost ? '#include <ESP32-USB-Soft-Host.h>' : '#include "usb/usb_host.h"'}
 #define RGB_MAX_BRIGHTNESS       ${config.rgbBrightness}
 
 static QueueHandle_t hidPacketQueue = nullptr;
-static BLEHIDDevice* hidDevice = nullptr;
+static BLEServer* bleServer         = nullptr;
+static BLEHIDDevice* hidDevice      = nullptr;
 static BLECharacteristic* inputKeyboard = nullptr;
 static BLECharacteristic* inputMouse    = nullptr;
 static BLECharacteristic* inputConsumer = nullptr;
-static volatile bool bleConnected       = false;
+static volatile bool bleConnected          = false;
+static volatile bool bleAdvertising        = false;
+static volatile uint16_t bleConnId         = 0;
+static volatile bool kbdLinkActive         = false;
+static volatile unsigned long lastKbdRxMs  = 0;
+static volatile bool bleWakeRequested      = false;
 
 static inline void setStatusLed(uint8_t r, uint8_t g, uint8_t b) {
 #if ENABLE_RGB_DIAGNOSTICS
@@ -1735,6 +1678,12 @@ static inline void setStatusLed(uint8_t r, uint8_t g, uint8_t b) {
 #endif
 }
 
+static inline void updateStatusLedForLink() {
+  if (bleConnected) setStatusLed(0, RGB_MAX_BRIGHTNESS, 4);
+  else if (bleAdvertising) setStatusLed(0, 8, RGB_MAX_BRIGHTNESS);
+  else setStatusLed(10, 4, 0);
+}
+
 static inline int8_t clampHidAxis(float val) {
   if (val > 127.0f) return 127;
   if (val < -127.0f) return -127;
@@ -1743,18 +1692,36 @@ static inline int8_t clampHidAxis(float val) {
 
 class S3BridgeServerCallbacks : public BLEServerCallbacks {
   void onConnect(BLEServer* pServer) override {
-    bleConnected = true;
-    setStatusLed(0, RGB_MAX_BRIGHTNESS, 4);
+    bleConnected   = true;
+    bleAdvertising = false;
+    bleConnId      = pServer->getConnId();
+    updateStatusLedForLink();
   }
   void onDisconnect(BLEServer* pServer) override {
-    bleConnected = false;
-    setStatusLed(0, 8, RGB_MAX_BRIGHTNESS);
-    BLEDevice::startAdvertising();
+    bleConnected   = false;
+    bleAdvertising = false;
+#if BLE_ONLY_WHEN_KBD_ACTIVE
+    if (kbdLinkActive) {
+      BLEDevice::getAdvertising()->start();
+      bleAdvertising = true;
+    } else {
+      BLEDevice::getAdvertising()->stop();
+    }
+#else
+    BLEDevice::getAdvertising()->start();
+    bleAdvertising = true;
+#endif
+    updateStatusLedForLink();
   }
 };
 
 void processUnifyingHidReport(uint8_t endpoint, const uint8_t* data, size_t len) {
   if (!data || len == 0 || !hidPacketQueue) return;
+  lastKbdRxMs = millis();
+  if (!kbdLinkActive) {
+    kbdLinkActive = true;
+    bleWakeRequested = true;
+  }
   HidBridgePacket pkt = {};
 
   if (len == 8 && endpoint == 0x81) {
@@ -1790,28 +1757,13 @@ void processUnifyingHidReport(uint8_t endpoint, const uint8_t* data, size_t len)
   }
 }
 
-${
-  isSoftHost
-    ? `static void onUsbSoftHostData(uint8_t usbNum, uint8_t byteDepth, uint8_t* data, uint8_t dataLen) {
-  uint8_t ep = (dataLen == 8 && data[0] != 0x02 && data[0] != 0x03) ? 0x81 : 0x82;
-  processUnifyingHidReport(ep, data, dataLen);
-}
-
 void usbHostPollerTaskCore1(void* pvParameters) {
-  gpio_pulldown_en(static_cast<gpio_num_t>(USB_D_MINUS_GPIO));
-  gpio_pulldown_en(static_cast<gpio_num_t>(USB_D_PLUS_GPIO));
-  usb_pins_config_t usbPins = { USB_D_PLUS_GPIO, USB_D_MINUS_GPIO, -1, -1, -1, -1, -1, -1 };
-  USH.init(usbPins, nullptr, onUsbSoftHostData);
-  while (true) { USH.TimerTask(); vTaskDelay(1); }
-}`
-    : `void usbHostPollerTaskCore1(void* pvParameters) {
   usb_host_config_t hostConfig = { .skip_phy_setup = false, .intr_flags = ESP_INTR_FLAG_LEVEL1 };
   ESP_ERROR_CHECK(usb_host_install(&hostConfig));
   while (true) {
     uint32_t eventFlags;
     usb_host_lib_handle_events(portMAX_DELAY, &eventFlags);
   }
-}`
 }
 
 void initBleCompositeHid() {
@@ -1820,10 +1772,10 @@ void initBleCompositeHid() {
   esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_ADV,     BLE_TX_POWER_LEVEL);
   esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_SCAN,    BLE_TX_POWER_LEVEL);
 
-  BLEServer* pServer = BLEDevice::createServer();
-  pServer->setCallbacks(new S3BridgeServerCallbacks());
+  bleServer = BLEDevice::createServer();
+  bleServer->setCallbacks(new S3BridgeServerCallbacks());
 
-  hidDevice = new BLEHIDDevice(pServer);
+  hidDevice = new BLEHIDDevice(bleServer);
   inputKeyboard = hidDevice->inputReport(REPORT_ID_KEYBOARD);
   inputMouse    = hidDevice->inputReport(REPORT_ID_MOUSE);
   inputConsumer = hidDevice->inputReport(REPORT_ID_CONSUMER);
@@ -1837,22 +1789,60 @@ void initBleCompositeHid() {
   hidDevice->reportMap((uint8_t*)COMPOSITE_HID_REPORT_MAP, sizeof(COMPOSITE_HID_REPORT_MAP));
   hidDevice->startServices();
 
-  BLEAdvertising* pAdv = pServer->getAdvertising();
+  BLEAdvertising* pAdv = bleServer->getAdvertising();
   pAdv->setAppearance(HID_KEYBOARD);
   pAdv->addServiceUUID(hidDevice->hidService()->getUUID());
   pAdv->setScanResponse(true);
+#if !BLE_ONLY_WHEN_KBD_ACTIVE
   pAdv->start();
+  bleAdvertising = true;
+#endif
 }
 
 void setup() {
+  pinMode(ONBOARD_BOOT_BTN_GPIO, INPUT_PULLUP);
   setStatusLed(RGB_MAX_BRIGHTNESS, 14, 0);
   hidPacketQueue = xQueueCreate(32, sizeof(HidBridgePacket));
   initBleCompositeHid();
-  setStatusLed(0, 8, RGB_MAX_BRIGHTNESS);
+  updateStatusLedForLink();
   xTaskCreatePinnedToCore(usbHostPollerTaskCore1, "UnifyingUSBCore1", 4096, nullptr, 20, nullptr, 1);
 }
 
 void loop() {
+#if BLE_ONLY_WHEN_KBD_ACTIVE
+  static bool lastBtn = HIGH;
+  bool btn = digitalRead(ONBOARD_BOOT_BTN_GPIO);
+  if (lastBtn == HIGH && btn == LOW) {
+    if (bleConnected || bleAdvertising || kbdLinkActive) {
+      kbdLinkActive = false;
+      bleWakeRequested = false;
+      if (bleAdvertising) { BLEDevice::getAdvertising()->stop(); bleAdvertising = false; }
+      if (bleConnected && bleServer) bleServer->disconnect(bleConnId);
+      updateStatusLedForLink();
+    } else {
+      lastKbdRxMs = millis();
+      kbdLinkActive = true;
+      bleWakeRequested = true;
+    }
+  }
+  lastBtn = btn;
+
+  if (bleWakeRequested) {
+    bleWakeRequested = false;
+    if (!bleConnected && !bleAdvertising) {
+      BLEDevice::getAdvertising()->start();
+      bleAdvertising = true;
+      updateStatusLedForLink();
+    }
+  }
+  if (kbdLinkActive && (millis() - lastKbdRxMs >= KBD_IDLE_DISCONNECT_MS)) {
+    kbdLinkActive = false;
+    if (bleAdvertising) { BLEDevice::getAdvertising()->stop(); bleAdvertising = false; }
+    if (bleConnected && bleServer) bleServer->disconnect(bleConnId);
+    updateStatusLedForLink();
+  }
+#endif
+
   HidBridgePacket pkt;
   if (xQueueReceive(hidPacketQueue, &pkt, pdMS_TO_TICKS(5)) == pdTRUE && bleConnected) {
     setStatusLed(0, RGB_MAX_BRIGHTNESS, RGB_MAX_BRIGHTNESS);
@@ -1863,7 +1853,7 @@ void loop() {
     } else if (pkt.reportId == REPORT_ID_CONSUMER && inputConsumer) {
       inputConsumer->setValue(pkt.payload, pkt.length); inputConsumer->notify();
     }
-    setStatusLed(0, RGB_MAX_BRIGHTNESS, 4);
+    updateStatusLedForLink();
   }
 }
 `;
@@ -1888,7 +1878,7 @@ build_flags =
   -DCORE_DEBUG_LEVEL=0
 
 lib_deps =
-  ${isSoftHost ? 'tobozo/ESP32-USB-Soft-Host@^0.3.2' : '; Using built-in ESP-IDF USB OTG Host stack'}
+  ; Using built-in ESP-IDF USB OTG Host stack (12 Mbps Full-Speed on GPIO 19/20)
 `;
 
   return [
