@@ -218,12 +218,15 @@ export const K400HidLab: React.FC<K400HidLabProps> = ({
             {/* Cursor Speed Multiplier */}
             <div className="p-3.5 bg-slate-950 border border-slate-800 rounded-lg space-y-2">
               <div className="flex items-center justify-between text-xs">
-                <span className="font-medium text-slate-200">Cursor Speed Multiplier</span>
+                <label htmlFor="cursor-speed-slider" className="font-medium text-slate-200">
+                  Cursor Speed Multiplier
+                </label>
                 <span className="font-mono font-semibold text-cyan-400 tabular-nums">
                   {config.trackpadSpeedMultiplier.toFixed(1)}x
                 </span>
               </div>
               <input
+                id="cursor-speed-slider"
                 type="range"
                 min={0.6}
                 max={2.6}
@@ -235,12 +238,44 @@ export const K400HidLab: React.FC<K400HidLabProps> = ({
                     trackpadSpeedMultiplier: parseFloat(e.target.value),
                   }))
                 }
-                className="w-full accent-cyan-400 cursor-pointer"
+                className="w-full accent-cyan-400 cursor-pointer h-2"
               />
               <div className="flex items-center justify-between text-[11px] text-slate-400 font-mono">
                 <span>0.6x (Precision)</span>
                 <span>1.4x (Balanced)</span>
                 <span>2.6x (Fast Sweep)</span>
+              </div>
+            </div>
+
+            {/* Scroll Speed Multiplier */}
+            <div className="p-3.5 bg-slate-950 border border-slate-800 rounded-lg space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <label htmlFor="scroll-speed-slider" className="font-medium text-slate-200">
+                  Scroll Speed Multiplier
+                </label>
+                <span className="font-mono font-semibold text-cyan-400 tabular-nums">
+                  {config.scrollMultiplier.toFixed(1)}x
+                </span>
+              </div>
+              <input
+                id="scroll-speed-slider"
+                type="range"
+                min={0.5}
+                max={3.0}
+                step={0.1}
+                value={config.scrollMultiplier}
+                onChange={(e) =>
+                  onChangeConfig((prev) => ({
+                    ...prev,
+                    scrollMultiplier: parseFloat(e.target.value),
+                  }))
+                }
+                className="w-full accent-cyan-400 cursor-pointer h-2"
+              />
+              <div className="flex items-center justify-between text-[11px] text-slate-400 font-mono">
+                <span>0.5x (Gentle)</span>
+                <span>1.2x (Balanced)</span>
+                <span>3.0x (Fast Scroll)</span>
               </div>
             </div>
 

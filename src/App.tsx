@@ -85,7 +85,15 @@ const HARDWARE_MODELS: HardwareModelMeta[] = [
   },
 ];
 
+const STEP_LINKS = [
+  { id: 'step-1-model', shortLabel: 'Model', label: '1. Model', num: '1' },
+  { id: 'step-2-wiring', shortLabel: 'Wiring', label: '2. Wiring', num: '2' },
+  { id: 'step-3-customise', shortLabel: 'Customise', label: '3. Customise', num: '3' },
+  { id: 'step-4-download', shortLabel: 'Download', label: '4. Download', num: '4' },
+] as const;
+
 export default function App() {
+  const [activeStep, setActiveStep] = useState<string>('step-1-model');
   const [config, setConfig] = useState<BridgeConfig>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
@@ -112,54 +120,77 @@ export default function App() {
     }
   }, [config]);
 
+  useEffect(() => {
+    if (typeof IntersectionObserver === 'undefined') return;
+    const sections = STEP_LINKS.map((s) => document.getElementById(s.id)).filter(
+      (el): el is HTMLElement => Boolean(el)
+    );
+    if (sections.length === 0) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const visible = entries
+          .filter((e) => e.isIntersecting)
+          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+        if (visible.length > 0) {
+          setActiveStep(visible[0].target.id);
+        }
+      },
+      {
+        rootMargin: '-18% 0px -55% 0px',
+        threshold: 0,
+      }
+    );
+
+    sections.forEach((sec) => observer.observe(sec));
+    return () => observer.disconnect();
+  }, []);
+
   const activeModel =
     HARDWARE_MODELS.find((m) => m.id === config.topology) || HARDWARE_MODELS[0];
 
   return (
     <div className="min-h-screen bg-[#090d16] text-slate-100 flex flex-col">
       {/* Strict 3-Zone Top Bar */}
-      <header className="sticky top-0 z-40 flex items-center justify-between gap-6 px-6 py-4 bg-[#090d16]/95 backdrop-blur border-b border-slate-800">
+      <header className="sticky top-0 z-40 flex items-center justify-between gap-4 sm:gap-6 px-4 sm:px-6 py-3.5 sm:py-4 bg-[#090d16]/95 backdrop-blur-md border-b border-slate-800/90 pt-[max(0.875rem,env(safe-area-inset-top))]">
         <a
           href="#step-1-model"
-          className="text-base sm:text-lg font-bold tracking-tight text-slate-100 whitespace-nowrap shrink-0 font-display"
+          onClick={() => setActiveStep('step-1-model')}
+          className="text-sm sm:text-lg font-bold tracking-tight text-slate-100 truncate font-display"
         >
           Logitech Unifying to Bluetooth Bridge
         </a>
 
-        <nav className="hidden lg:flex items-center gap-6 text-sm font-medium text-slate-400">
-          <a
-            href="#step-1-model"
-            className="hover:text-slate-100 transition-colors whitespace-nowrap shrink-0"
-          >
-            1. Model
-          </a>
-          <a
-            href="#step-2-wiring"
-            className="hover:text-slate-100 transition-colors whitespace-nowrap shrink-0"
-          >
-            2. Wiring
-          </a>
-          <a
-            href="#step-3-customise"
-            className="hover:text-slate-100 transition-colors whitespace-nowrap shrink-0"
-          >
-            3. Customise
-          </a>
-          <a
-            href="#step-4-download"
-            className="hover:text-slate-100 transition-colors whitespace-nowrap shrink-0"
-          >
-            4. Download
-          </a>
+        <nav
+          aria-label="Build steps"
+          className="hidden lg:flex items-center gap-1.5 text-sm font-medium"
+        >
+          {STEP_LINKS.map((step) => {
+            const isActive = activeStep === step.id;
+            return (
+              <a
+                key={step.id}
+                href={`#${step.id}`}
+                onClick={() => setActiveStep(step.id)}
+                className={`px-3 py-1.5 rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                  isActive
+                    ? 'bg-cyan-500/15 text-cyan-300 font-semibold'
+                    : 'text-slate-400 hover:text-slate-100 hover:bg-slate-900'
+                }`}
+              >
+                {step.label}
+              </a>
+            );
+          })}
         </nav>
 
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
           <PWAInstallButton />
         </div>
       </header>
 
       {/* Main 4-Step Content Container */}
-      <main className="flex-1 max-w-[1380px] w-full mx-auto px-6 py-8 pb-16 space-y-14">
+      <main className="flex-1 max-w-[1380px] w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 pb-24 lg:pb-16 space-y-12 sm:space-y-14">
         {/* Step 1: Model Selection & Generic Description */}
         <section id="step-1-model" className="scroll-mt-20 space-y-6">
           <div className="pb-4 border-b border-slate-800">
@@ -305,6 +336,41 @@ export default function App() {
         {/* Step 4: Download Firmware */}
         <FirmwareExporter config={config} />
       </main>
+
+      {/* Mobile / Tablet Sticky Bottom Step Bar for PWA Navigation */}
+      <nav
+        aria-label="Mobile build steps"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-[#090d16]/95 backdrop-blur-md border-t border-slate-800/90 px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
+      >
+        <div className="grid grid-cols-4 gap-1 max-w-md mx-auto">
+          {STEP_LINKS.map((step) => {
+            const isActive = activeStep === step.id;
+            return (
+              <a
+                key={step.id}
+                href={`#${step.id}`}
+                onClick={() => setActiveStep(step.id)}
+                className={`flex flex-col items-center justify-center py-1.5 rounded-lg transition-colors ${
+                  isActive
+                    ? 'bg-cyan-500/15 text-cyan-300'
+                    : 'text-slate-400 active:bg-slate-900'
+                }`}
+              >
+                <span
+                  className={`text-[11px] font-mono leading-none ${
+                    isActive ? 'font-bold text-cyan-300' : 'text-slate-500'
+                  }`}
+                >
+                  Step {step.num}
+                </span>
+                <span className="text-xs font-medium mt-0.5 leading-tight">
+                  {step.shortLabel}
+                </span>
+              </a>
+            );
+          })}
+        </div>
+      </nav>
 
       <OfflineIndicator />
     </div>

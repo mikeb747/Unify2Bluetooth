@@ -28,6 +28,11 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
   onChangeConfig,
 }) => {
   const [hoveredNet, setHoveredNet] = useState<number | null>(null);
+  const [pinnedNet, setPinnedNet] = useState<number | null>(null);
+
+  const activeNet = hoveredNet ?? pinnedNet;
+  const togglePinNet = (net: number) =>
+    setPinnedNet((prev) => (prev === net ? null : net));
 
   const isNrf52SingleChip = config.topology === 'nrf52840_single_chip';
   const isNrf24 = config.topology === 'nrf24_rf_emulator';
@@ -781,13 +786,21 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
                     : 'ESP32-S3-Zero + Powered USB-C OTG Y-Splitter Diagram'}
                 </span>
                 <span aria-hidden="true">·</span>
-                <span>Hover wires to highlight</span>
+                <span>Hover or tap wires to highlight</span>
               </div>
-              {isNrf24 && (
+              {pinnedNet !== null ? (
+                <button
+                  type="button"
+                  onClick={() => setPinnedNet(null)}
+                  className="text-xs font-mono text-cyan-300 hover:text-cyan-200 underline underline-offset-2 cursor-pointer"
+                >
+                  Clear highlight
+                </button>
+              ) : isNrf24 ? (
                 <div className="text-xs font-mono text-slate-400">
                   Red = +3.3V · Black = 0V/GND
                 </div>
-              )}
+              ) : null}
             </div>
 
             <div className="relative w-full bg-slate-950 border border-slate-800/80 rounded-lg overflow-hidden">
@@ -802,7 +815,12 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
                     <path d="M 20 0 L 0 0 0 20" fill="none" stroke="#1e293b" strokeWidth="0.6" />
                   </pattern>
                 </defs>
-                <rect width="740" height="480" fill="url(#pcbGrid)" />
+                <rect
+                  width="740"
+                  height="480"
+                  fill="url(#pcbGrid)"
+                  onClick={() => setPinnedNet(null)}
+                />
 
                 {/* Top USB-C Label */}
                 <g>
@@ -1001,7 +1019,7 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
                     {/* 8 Color-Coded Header Pins */}
                     {NRF24_HEADER_PINS.map((pin) => {
                       const pos = getNrfPinCoords(pin.pinNumber);
-                      const isActive = hoveredNet === pin.pinNumber;
+                      const isActive = activeNet === pin.pinNumber;
                       const isBlackPin = pin.pinNumber === 1;
                       return (
                         <g
@@ -1009,6 +1027,7 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
                           className="cursor-pointer"
                           onMouseEnter={() => setHoveredNet(pin.pinNumber)}
                           onMouseLeave={() => setHoveredNet(null)}
+                          onClick={() => togglePinNet(pin.pinNumber)}
                         >
                           {pin.isSquarePad ? (
                             <rect
@@ -1062,7 +1081,7 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
                       {NRF24_HEADER_PINS.map((pin) => {
                         const lx = pin.col === 0 ? 10 : 118;
                         const ly = 37 + pin.row * 20;
-                        const isActive = hoveredNet === pin.pinNumber;
+                        const isActive = activeNet === pin.pinNumber;
                         const isBlackPin = pin.pinNumber === 1;
                         return (
                           <g
@@ -1070,6 +1089,7 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
                             className="cursor-pointer"
                             onMouseEnter={() => setHoveredNet(pin.pinNumber)}
                             onMouseLeave={() => setHoveredNet(null)}
+                            onClick={() => togglePinNet(pin.pinNumber)}
                           >
                             <circle
                               cx={lx + 4}
@@ -1122,6 +1142,7 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
                       className="cursor-pointer"
                       onMouseEnter={() => setHoveredNet(2)}
                       onMouseLeave={() => setHoveredNet(null)}
+                      onClick={() => togglePinNet(2)}
                     >
                       <rect
                         x="20"
@@ -1130,8 +1151,8 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
                         height="76"
                         rx="8"
                         fill="#1e293b"
-                        stroke={hoveredNet === 2 ? '#10b981' : '#475569'}
-                        strokeWidth={hoveredNet === 2 ? '2.5' : '1.8'}
+                        stroke={activeNet === 2 ? '#10b981' : '#475569'}
+                        strokeWidth={activeNet === 2 ? '2.5' : '1.8'}
                       />
                       <text
                         x="68"
@@ -1184,7 +1205,7 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
                         height="56"
                         rx="5"
                         fill="#0f172a"
-                        stroke={hoveredNet === 2 ? '#10b981' : '#334155'}
+                        stroke={activeNet === 2 ? '#10b981' : '#334155'}
                         strokeWidth="1.8"
                       />
                       <text
@@ -1234,6 +1255,7 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
                       className="cursor-pointer"
                       onMouseEnter={() => setHoveredNet(3)}
                       onMouseLeave={() => setHoveredNet(null)}
+                      onClick={() => togglePinNet(3)}
                     >
                       <rect
                         x="20"
@@ -1242,8 +1264,8 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
                         height="74"
                         rx="8"
                         fill="#1e1b2e"
-                        stroke={hoveredNet === 3 ? '#ef4444' : '#7f1d1d'}
-                        strokeWidth={hoveredNet === 3 ? '2.5' : '1.8'}
+                        stroke={activeNet === 3 ? '#ef4444' : '#7f1d1d'}
+                        strokeWidth={activeNet === 3 ? '2.5' : '1.8'}
                       />
                       <text
                         x="83"
@@ -1284,7 +1306,7 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
                         height="36"
                         rx="5"
                         fill="#0f172a"
-                        stroke={hoveredNet === 3 ? '#ef4444' : '#7f1d1d'}
+                        stroke={activeNet === 3 ? '#ef4444' : '#7f1d1d'}
                         strokeWidth="1.8"
                       />
                       <text
@@ -1338,7 +1360,7 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
                         height="96"
                         rx="10"
                         fill="#0f172a"
-                        stroke={hoveredNet !== null ? '#38bdf8' : '#475569'}
+                        stroke={activeNet !== null ? '#38bdf8' : '#475569'}
                         strokeWidth="2"
                       />
                       <text
@@ -1629,8 +1651,8 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
                     {NRF24_HEADER_PINS.map((pin) => {
                       const start = getNrfPinCoords(pin.pinNumber);
                       const target = getPadCoordsById(pin.targetPadId(config));
-                      const isHighlighted = hoveredNet === pin.pinNumber;
-                      const dimmed = hoveredNet !== null && !isHighlighted;
+                      const isHighlighted = activeNet === pin.pinNumber;
+                      const dimmed = activeNet !== null && !isHighlighted;
                       const isBlackWire = pin.pinNumber === 1;
 
                       let pathD = '';
@@ -1653,6 +1675,7 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
                             key={pin.pinNumber}
                             onMouseEnter={() => setHoveredNet(pin.pinNumber)}
                             onMouseLeave={() => setHoveredNet(null)}
+                            onClick={() => togglePinNet(pin.pinNumber)}
                             className="cursor-pointer transition-all"
                           >
                             {/* Subtle light outer outline so Black GND wire reads cleanly on dark canvas */}
@@ -1687,6 +1710,7 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
                           strokeLinejoin="round"
                           onMouseEnter={() => setHoveredNet(pin.pinNumber)}
                           onMouseLeave={() => setHoveredNet(null)}
+                          onClick={() => togglePinNet(pin.pinNumber)}
                           className="cursor-pointer transition-all"
                         />
                       );
@@ -1699,10 +1723,11 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
                       d="M 178 130 C 204 130, 200 202, 224 202"
                       fill="none"
                       stroke="#10b981"
-                      strokeWidth={hoveredNet === 2 ? '5' : '3.2'}
-                      strokeOpacity={hoveredNet !== null && hoveredNet !== 2 ? '0.28' : '0.95'}
+                      strokeWidth={activeNet === 2 ? '5' : '3.2'}
+                      strokeOpacity={activeNet !== null && activeNet !== 2 ? '0.28' : '0.95'}
                       onMouseEnter={() => setHoveredNet(2)}
                       onMouseLeave={() => setHoveredNet(null)}
+                      onClick={() => togglePinNet(2)}
                       className="cursor-pointer transition-all"
                     />
                     {/* Net 3: 5V Power-In Branch -> Y-Splitter */}
@@ -1710,10 +1735,11 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
                       d="M 178 309 C 204 309, 200 242, 224 242"
                       fill="none"
                       stroke="#ef4444"
-                      strokeWidth={hoveredNet === 3 ? '5' : '3.2'}
-                      strokeOpacity={hoveredNet !== null && hoveredNet !== 3 ? '0.28' : '0.95'}
+                      strokeWidth={activeNet === 3 ? '5' : '3.2'}
+                      strokeOpacity={activeNet !== null && activeNet !== 3 ? '0.28' : '0.95'}
                       onMouseEnter={() => setHoveredNet(3)}
                       onMouseLeave={() => setHoveredNet(null)}
+                      onClick={() => togglePinNet(3)}
                       className="cursor-pointer transition-all"
                     />
                     {/* Net 1: Y-Splitter USB-C Male -> S3-Zero Top USB-C Port */}
@@ -1721,13 +1747,14 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
                       className="cursor-pointer"
                       onMouseEnter={() => setHoveredNet(1)}
                       onMouseLeave={() => setHoveredNet(null)}
+                      onClick={() => togglePinNet(1)}
                     >
                       <path
                         d="M 338 222 C 372 222, 344 58, 446 58"
                         fill="none"
                         stroke="#38bdf8"
-                        strokeWidth={hoveredNet === 1 ? '5.5' : '3.6'}
-                        strokeOpacity={hoveredNet !== null && hoveredNet !== 1 ? '0.28' : '0.95'}
+                        strokeWidth={activeNet === 1 ? '5.5' : '3.6'}
+                        strokeOpacity={activeNet !== null && activeNet !== 1 ? '0.28' : '0.95'}
                         className="transition-all"
                       />
                       <rect
@@ -1736,9 +1763,9 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
                         width="30"
                         height="20"
                         rx="3"
-                        fill={hoveredNet === 1 ? '#0284c7' : '#1e293b'}
+                        fill={activeNet === 1 ? '#0284c7' : '#1e293b'}
                         stroke="#38bdf8"
-                        strokeWidth={hoveredNet === 1 ? '2.2' : '1.6'}
+                        strokeWidth={activeNet === 1 ? '2.2' : '1.6'}
                       />
                       <text
                         x="461"
@@ -1755,7 +1782,7 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
                         x="386"
                         y="46"
                         textAnchor="middle"
-                        fill={hoveredNet === 1 ? '#7dd3fc' : '#38bdf8'}
+                        fill={activeNet === 1 ? '#7dd3fc' : '#38bdf8'}
                         fontSize="8"
                         fontWeight="700"
                         fontFamily="JetBrains Mono, monospace"
@@ -1781,8 +1808,8 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
                   </h3>
                   <p className="text-xs text-slate-400 mt-0.5">
                     {isNrf24
-                      ? 'Hover any row to trace its wire on the diagram'
-                      : 'Hover any branch to highlight its path on the diagram'}
+                      ? 'Hover or tap any row to trace its wire on the diagram'
+                      : 'Hover or tap any branch to highlight its path on the diagram'}
                   </p>
                 </div>
 
@@ -1842,14 +1869,15 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
               <div className="divide-y divide-slate-800/80 border border-slate-800 rounded-lg overflow-hidden bg-slate-950 max-h-[320px] overflow-y-auto">
                 {isNrf24
                   ? NRF24_HEADER_PINS.map((pin) => {
-                      const isActive = hoveredNet === pin.pinNumber;
+                      const isActive = activeNet === pin.pinNumber;
                       const isBlackWire = pin.pinNumber === 1;
                       return (
                         <div
                           key={pin.pinNumber}
                           onMouseEnter={() => setHoveredNet(pin.pinNumber)}
                           onMouseLeave={() => setHoveredNet(null)}
-                          className={`p-2.5 cursor-pointer ${
+                          onClick={() => togglePinNet(pin.pinNumber)}
+                          className={`p-3 sm:p-2.5 cursor-pointer transition-colors ${
                             isActive ? 'bg-slate-800/80' : 'hover:bg-slate-900/70'
                           }`}
                         >
@@ -1902,13 +1930,14 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
                         note: 'Injects 5V into the shared VBUS rail for both the S3-Zero and the Logitech dongle. Output to your Bluetooth device remains 100% wireless.',
                       },
                     ].map((item) => {
-                      const isActive = hoveredNet === item.net;
+                      const isActive = activeNet === item.net;
                       return (
                         <div
                           key={item.net}
                           onMouseEnter={() => setHoveredNet(item.net)}
                           onMouseLeave={() => setHoveredNet(null)}
-                          className={`p-3 cursor-pointer ${
+                          onClick={() => togglePinNet(item.net)}
+                          className={`p-3 cursor-pointer transition-colors ${
                             isActive ? 'bg-slate-800/80' : 'hover:bg-slate-900/70'
                           }`}
                         >

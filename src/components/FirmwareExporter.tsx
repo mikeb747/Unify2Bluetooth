@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { BridgeConfig } from '../data/s3ZeroHardware';
 import { generateFirmwareFiles } from '../utils/firmwareGenerator';
-import { Check, Copy, Download, FileCode, Terminal } from 'lucide-react';
+import { buildZipBlob } from '../utils/zipBuilder';
+import { Check, Copy, FileCode, FolderArchive, Terminal } from 'lucide-react';
 
 interface FirmwareExporterProps {
   config: BridgeConfig;
@@ -11,11 +12,15 @@ export const FirmwareExporter: React.FC<FirmwareExporterProps> = ({ config }) =>
   const files = generateFirmwareFiles(config);
   const [activeFilename, setActiveFilename] = useState<string>(files[0].filename);
   const [copiedFile, setCopiedFile] = useState<string | null>(null);
-  const [downloadedAll, setDownloadedAll] = useState<boolean>(false);
+  const [downloadedZip, setDownloadedZip] = useState<boolean>(false);
 
   const isNrf52 = config.topology === 'nrf52840_single_chip';
   const isNrf24 = config.topology === 'nrf24_rf_emulator';
   const activeFile = files.find((f) => f.filename === activeFilename) || files[0];
+
+  const folderName = isNrf52
+    ? 'nrf52840_unifying_ble_bridge'
+    : 'esp32_s3_zero_unifying_bridge';
 
   const handleCopy = async (content: string, filename: string) => {
     try {
@@ -23,31 +28,37 @@ export const FirmwareExporter: React.FC<FirmwareExporterProps> = ({ config }) =>
       setCopiedFile(filename);
       setTimeout(() => setCopiedFile(null), 2000);
     } catch {
-      // Fallback copy
+      // Fallback copy for restricted contexts
+      const textarea = document.createElement('textarea');
+      textarea.value = content;
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand('copy');
+      document.body.removeChild(textarea);
+      setCopiedFile(filename);
+      setTimeout(() => setCopiedFile(null), 2000);
     }
   };
 
-  const handleDownloadFile = (filename: string, content: string) => {
-    const cleanName = filename.includes('/') ? filename.split('/').pop()! : filename;
-    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
+  const handleDownloadZip = () => {
+    const zipBlob = buildZipBlob(
+      files.map((file) => ({
+        path: `${folderName}/${file.filename}`,
+        content: file.content,
+      }))
+    );
+    const url = URL.createObjectURL(zipBlob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = cleanName;
+    link.download = `${folderName}.zip`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  };
-
-  const handleDownloadAll = () => {
-    files.forEach((file, index) => {
-      setTimeout(() => {
-        handleDownloadFile(file.filename, file.content);
-      }, index * 180);
-    });
-    setDownloadedAll(true);
-    setTimeout(() => setDownloadedAll(false), 2500);
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    setDownloadedZip(true);
+    setTimeout(() => setDownloadedZip(false), 2500);
   };
 
   const buildChecklistMatrix = isNrf52
@@ -141,23 +152,22 @@ export const FirmwareExporter: React.FC<FirmwareExporterProps> = ({ config }) =>
         <p className="text-sm text-slate-400 mt-1 max-w-3xl">
           {isNrf52 ? (
             <>
-              Ready-to-build Zephyr / nRF Connect SDK project configured for{' '}
+              Download a ready-to-build <code className="font-mono text-slate-200">.zip</code>{' '}
+              project folder configured for{' '}
               <code className="font-mono text-slate-200">promicro_nrf52840</code> with your Step 3
-              settings and drag-and-drop UF2 output.
+              settings, or copy any single file below.
             </>
           ) : (
             <>
-              Ready-to-upload Arduino &amp; PlatformIO source files pre-configured with{' '}
+              Download a ready-to-open <code className="font-mono text-slate-200">.zip</code>{' '}
+              folder pre-configured with{' '}
               <code className="font-mono text-slate-200">
                 {isNrf24
                   ? `CE:${config.nrfCeGpio} CSN:${config.nrfCsnGpio} SCK:${config.nrfSckGpio} MOSI:${config.nrfMosiGpio} MISO:${config.nrfMisoGpio} IRQ:${config.nrfIrqGpio}`
-                  : 'Native USB-C OTG Y-Splitter (GPIO 19 / 20)'}
+                  : 'USB-C OTG Y-Splitter (GPIO 19/20)'}
               </code>
-              ,{' '}
-              <code className="font-mono text-slate-200">
-                {config.bleTxPowerDbm >= 0 ? `+${config.bleTxPowerDbm}` : config.bleTxPowerDbm} dBm
-              </code>{' '}
-              BLE TX power, and Smart BLE Broadcast{' '}
+              , cursor <code className="font-mono text-slate-200">{config.trackpadSpeedMultiplier.toFixed(1)}x</code>,
+              scroll <code className="font-mono text-slate-200">{config.scrollMultiplier.toFixed(1)}x</code>, and Smart BLE{' '}
               <code className="font-mono text-slate-200">
                 {config.bleOnlyWhenDeviceActive ? 'ON' : 'OFF'}
               </code>
@@ -168,9 +178,10 @@ export const FirmwareExporter: React.FC<FirmwareExporterProps> = ({ config }) =>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+        {/* Code Viewer + ZIP Export */}
         <div className="lg:col-span-7 bg-slate-900/90 border border-slate-800 rounded-xl overflow-hidden flex flex-col">
-          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-slate-950 border-b border-slate-800">
-            <div className="flex flex-wrap items-center gap-1">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-3.5 sm:px-4 py-3 bg-slate-950 border-b border-slate-800">
+            <div className="flex items-center gap-1 overflow-x-auto pb-0.5 sm:pb-0 -mx-1 px-1">
               {files.map((file) => {
                 const isActive = file.filename === activeFile.filename;
                 return (
@@ -178,24 +189,24 @@ export const FirmwareExporter: React.FC<FirmwareExporterProps> = ({ config }) =>
                     key={file.filename}
                     type="button"
                     onClick={() => setActiveFilename(file.filename)}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-mono rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-mono rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       isActive
                         ? 'bg-slate-800 text-cyan-300 font-semibold border border-slate-700'
-                        : 'text-slate-400 hover:text-slate-200'
+                        : 'text-slate-400 hover:text-slate-200 border border-transparent'
                     }`}
                   >
-                    <FileCode className="w-3.5 h-3.5" />
+                    <FileCode className="w-3.5 h-3.5 shrink-0" />
                     {file.filename}
                   </button>
                 );
               })}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => handleCopy(activeFile.content, activeFile.filename)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-100 rounded-md border border-slate-700 transition-colors whitespace-nowrap shrink-0"
+                className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-100 rounded-lg sm:rounded-md border border-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 {copiedFile === activeFile.filename ? (
                   <>
@@ -205,37 +216,47 @@ export const FirmwareExporter: React.FC<FirmwareExporterProps> = ({ config }) =>
                 ) : (
                   <>
                     <Copy className="w-3.5 h-3.5 text-cyan-400" />
-                    Copy Code
+                    Copy File
                   </>
                 )}
               </button>
               <button
                 type="button"
-                onClick={handleDownloadAll}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-cyan-500 hover:bg-cyan-400 text-slate-950 rounded-md transition-colors whitespace-nowrap shrink-0"
+                onClick={handleDownloadZip}
+                className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3.5 py-2 sm:py-1.5 text-xs font-semibold bg-cyan-400 hover:bg-cyan-300 text-slate-950 rounded-lg sm:rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                {downloadedAll ? (
+                {downloadedZip ? (
                   <>
                     <Check className="w-3.5 h-3.5" />
-                    Downloaded {files.length} Files
+                    Downloaded ZIP
                   </>
                 ) : (
                   <>
-                    <Download className="w-3.5 h-3.5" />
-                    Download All
+                    <FolderArchive className="w-3.5 h-3.5" />
+                    Download ZIP ({files.length} Files)
                   </>
                 )}
               </button>
             </div>
           </div>
 
-          <div className="p-4 bg-slate-950 overflow-x-auto max-h-[560px] overflow-y-auto flex-1">
+          <div className="px-4 py-2 bg-slate-950/70 border-b border-slate-800/80 flex items-center justify-between text-[11px] font-mono text-slate-400">
+            <span className="truncate">
+              {folderName}/{activeFile.filename}
+            </span>
+            <span className="shrink-0 ml-2">
+              {activeFile.content.split('\n').length} lines
+            </span>
+          </div>
+
+          <div className="p-4 bg-slate-950 overflow-x-auto max-h-[460px] sm:max-h-[540px] overflow-y-auto flex-1">
             <pre className="text-xs font-mono text-slate-200 leading-relaxed">
               <code>{activeFile.content}</code>
             </pre>
           </div>
         </div>
 
+        {/* Build & Flashing Checklist */}
         <div className="lg:col-span-5 flex flex-col justify-between gap-6">
           <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-5 space-y-4">
             <div>
@@ -247,21 +268,21 @@ export const FirmwareExporter: React.FC<FirmwareExporterProps> = ({ config }) =>
               </h3>
               <p className="text-xs text-slate-400 mt-0.5">
                 {isNrf52
-                  ? 'Zero-wiring build & drag-and-drop flashing for SuperMini nRF52840'
-                  : 'Exact settings for the ESP32-S3FH4R2 chip on the ESP32-S3-Zero'}
+                  ? 'Unzip the folder and open directly in VS Code with nRF Connect'
+                  : 'Unzip the folder and open the .ino file directly in Arduino IDE'}
               </p>
             </div>
 
             <div className="divide-y divide-slate-800 border border-slate-800 rounded-lg overflow-hidden bg-slate-950">
               {buildChecklistMatrix.map((row) => (
                 <div key={row.setting} className="p-2.5 flex flex-col gap-0.5">
-                  <div className="flex items-center justify-between text-xs gap-2">
-                    <span className="text-slate-300 font-medium">{row.setting}</span>
+                  <div className="flex items-start justify-between text-xs gap-2">
+                    <span className="text-slate-300 font-medium shrink-0">{row.setting}</span>
                     <span className="font-mono font-semibold text-cyan-300 text-right">
                       {row.value}
                     </span>
                   </div>
-                  <span className="text-[11px] text-slate-400">{row.note}</span>
+                  <span className="text-[11px] text-slate-400 leading-relaxed">{row.note}</span>
                 </div>
               ))}
             </div>
@@ -277,21 +298,22 @@ export const FirmwareExporter: React.FC<FirmwareExporterProps> = ({ config }) =>
               {isNrf52 ? (
                 <ol className="text-xs text-slate-400 space-y-1.5 list-decimal list-inside leading-relaxed">
                   <li>
-                    Connect the <strong className="text-slate-200">SuperMini nRF52840</strong> to
-                    your PC via USB-C and briefly touch a wire between{' '}
-                    <code className="font-mono text-slate-200">RST</code> and{' '}
-                    <code className="font-mono text-slate-200">GND</code> twice quickly.
+                    Extract <code className="font-mono text-slate-200">{folderName}.zip</code> and
+                    build <code className="font-mono text-slate-200">zephyr.uf2</code> with{' '}
+                    <code className="font-mono text-slate-200">west build -b promicro_nrf52840</code>.
                   </li>
                   <li>
-                    A USB drive named <code className="font-mono text-cyan-300">NICENANO</code>{' '}
-                    appears—drag and drop <code className="font-mono text-slate-200">zephyr.uf2</code>{' '}
-                    onto it.
+                    Connect the <strong className="text-slate-200">SuperMini nRF52840</strong> via
+                    USB-C, double-tap <code className="font-mono text-slate-200">RST</code> to{' '}
+                    <code className="font-mono text-slate-200">GND</code>, and drag{' '}
+                    <code className="font-mono text-slate-200">zephyr.uf2</code> onto the{' '}
+                    <code className="font-mono text-cyan-300">NICENANO</code> drive.
                   </li>
                   <li>
-                    The board reboots with <code className="font-mono text-slate-200">LED0</code>{' '}
-                    fast-blinking in auto-pair mode—turn your Logitech keyboard{' '}
-                    <strong className="text-slate-200">OFF → ON</strong> to pair and store its
-                    AES-128 key permanently.
+                    With <code className="font-mono text-slate-200">LED0</code> fast-blinking in
+                    auto-pair mode, switch your Logitech keyboard{' '}
+                    <strong className="text-slate-200">OFF → ON</strong> nearby to store its AES-128
+                    key permanently.
                   </li>
                   <li>
                     Open Bluetooth settings on your tablet, phone, or computer and pair{' '}
@@ -301,13 +323,18 @@ export const FirmwareExporter: React.FC<FirmwareExporterProps> = ({ config }) =>
               ) : (
                 <ol className="text-xs text-slate-400 space-y-1.5 list-decimal list-inside leading-relaxed">
                   <li>
+                    Extract <code className="font-mono text-slate-200">{folderName}.zip</code> and
+                    open{' '}
+                    <code className="font-mono text-slate-200">
+                      {folderName}/{folderName}.ino
+                    </code>{' '}
+                    in Arduino IDE.
+                  </li>
+                  <li>
                     Hold <strong className="text-slate-200">B (BOOT / GPIO 0)</strong>, tap{' '}
                     <strong className="text-slate-200">R (RESET)</strong>, release{' '}
                     <strong className="text-slate-200">B</strong>, and click{' '}
-                    <strong className="text-slate-200">Upload</strong> in Arduino IDE (place both{' '}
-                    <code className="font-mono text-slate-200">.ino</code> and{' '}
-                    <code className="font-mono text-slate-200">ble_composite_hid.h</code> in the
-                    same folder).
+                    <strong className="text-slate-200">Upload</strong>.
                   </li>
                   <li>
                     Tap <strong className="text-slate-200">R (RESET)</strong> once upload finishes.
@@ -319,8 +346,8 @@ export const FirmwareExporter: React.FC<FirmwareExporterProps> = ({ config }) =>
                     <li>
                       Hold <strong className="text-slate-200">B (GPIO 0)</strong> for 2s until the
                       RGB LED turns <strong className="text-fuchsia-300">Magenta</strong>, then
-                      switch your Logitech keyboard <strong className="text-slate-200">OFF → ON</strong>{' '}
-                      nearby to pair.
+                      switch your Logitech keyboard{' '}
+                      <strong className="text-slate-200">OFF → ON</strong> nearby to pair.
                     </li>
                   )}
                   <li>
