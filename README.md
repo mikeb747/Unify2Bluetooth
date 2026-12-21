@@ -1,15 +1,23 @@
 # Logitech Unifying to Bluetooth Bridge
 
-An interactive **Progressive Web App (PWA)**, wiring guide, firmware customiser, and firmware generator for bridging **Logitech Unifying** peripherals—such as the **Logitech K400 Plus Wireless Touch Keyboard**—to any **Bluetooth LE** host (Android tablets, iPads, phones, Windows, macOS, Linux, or smart TVs) as a standard **Bluetooth 5.0 Composite HID** device.
+### Interactive Wiring Guide & Firmware Customiser
+**[Open the Online Configurator & Wiring Guide → https://mikeb747.github.io/Unify2Bluetooth/](https://mikeb747.github.io/Unify2Bluetooth/)**
 
-Instead of plugging a bulky USB-A dongle into your tablet or phone, a tiny **ESP32-S3-Zero** paired with an **NRF24L01+** transceiver (or a powered USB-C OTG Y-splitter, or a single-chip **SuperMini nRF52840**) bridges your Logitech Unifying keyboard/trackpad and forwards **Keyboard (`0x01`)**, **Trackpad Mouse + Scroll (`0x02`)**, and **Consumer Media (`0x03`)** reports wirelessly over BLE 5.0.
+Use the interactive web page above to choose your hardware model, follow interactive colour-coded wiring diagrams, customise settings (Bluetooth broadcast name, Smart BLE Broadcast, cursor and scroll speed multipliers, scroll direction, TX power, and LED/power options), and download a ready-to-open `.zip` firmware folder tailored to your exact wiring.
+
+---
+
+An open-source hardware bridge and firmware collection for connecting **Logitech Unifying** peripherals—such as the **Logitech K400 Plus Wireless Touch Keyboard**—to any **Bluetooth LE** device (Android tablets, iPads, phones, Windows, macOS, Linux, or smart TVs) as a standard **Bluetooth 5.0 Composite HID** keyboard, trackpad, and media controller.
+
+Instead of plugging a bulky USB-A dongle into your tablet or phone, a compact **ESP32-S3-Zero** paired with an **NRF24L01+** transceiver (or a powered USB-C OTG Y-splitter, or a single-chip **SuperMini nRF52840**) bridges your Logitech Unifying keyboard and forwards **Keyboard (`0x01`)**, **Trackpad Mouse + Scroll (`0x02`)**, and **Consumer Media (`0x03`)** reports wirelessly over BLE 5.0.
 
 ---
 
 ## Table of Contents
 
+- [Ready-to-Flash Default Firmware Folders](#ready-to-flash-default-firmware-folders)
 - [Key Features](#key-features)
-- [Supported Hardware Topologies](#supported-hardware-topologies)
+- [Supported Hardware Models](#supported-hardware-models)
 - [How the Logitech Unifying Receiver Works](#how-the-logitech-unifying-receiver-works)
   - [1. Physical & Link Layer (Nordic ESB)](#1-physical--link-layer-nordic-esb)
   - [2. 2.4 GHz Channel Plan & Stationary Anchoring](#2-24-ghz-channel-plan--stationary-anchoring)
@@ -23,29 +31,35 @@ Instead of plugging a bulky USB-A dongle into your tablet or phone, a tiny **ESP
 - [Smart BLE Broadcast (On-Demand Mode)](#smart-ble-broadcast-on-demand-mode)
 - [Button Controls & RGB LED Status Guide](#button-controls--rgb-led-status-guide)
 - [Building & Flashing the Firmware](#building--flashing-the-firmware)
-- [Running the Workbench PWA Locally & Deploying to GitHub Pages](#running-the-workbench-pwa-locally--deploying-to-github-pages)
-- [Repository Structure](#repository-structure)
 - [References & Acknowledgments](#references--acknowledgments)
+
+---
+
+## Ready-to-Flash Default Firmware Folders
+
+Pre-generated firmware for all three hardware models is committed directly in this repository under `firmware/` using the default settings (`Logitech K400+ Bridge`, Smart BLE Broadcast **ON** with **30s** idle auto-disconnect, `1.4x` cursor speed, `1.0x` scroll speed, `0 dBm` BLE TX power, and default FSPI pins `GPIO 8–13`):
+
+| Hardware Model | Repository Folder | Files Included | Toolchain |
+| :--- | :--- | :--- | :--- |
+| **ESP32-S3-Zero + NRF24L01+** | [`firmware/esp32_s3_zero_nrf24/`](./firmware/esp32_s3_zero_nrf24/) | `esp32_s3_zero_nrf24.ino`, `unifying_rf_protocol.h`, `ble_composite_hid.h`, `platformio.ini` | Arduino IDE (`esp32 v3.x` + `RF24`) / PlatformIO |
+| **ESP32-S3-Zero USB-C OTG** | [`firmware/esp32_s3_zero_usbc_otg/`](./firmware/esp32_s3_zero_usbc_otg/) | `esp32_s3_zero_usbc_otg.ino`, `ble_composite_hid.h`, `platformio.ini` | Arduino IDE (`esp32 v3.x`) / PlatformIO |
+| **SuperMini nRF52840** | [`firmware/supermini_nrf52840/`](./firmware/supermini_nrf52840/) | `src/main.c`, `src/unifying_esb_mpsl.h`, `prj.conf`, `CMakeLists.txt` | nRF Connect SDK (Zephyr RTOS, `promicro_nrf52840`) |
+
+> Want custom GPIO pins, a different Bluetooth name, custom cursor/scroll speeds, or Smart BLE disabled? Customise and export a `.zip` directly at **[https://mikeb747.github.io/Unify2Bluetooth/](https://mikeb747.github.io/Unify2Bluetooth/)**.
 
 ---
 
 ## Key Features
 
 - **Dongle-less Unifying Emulation**: Implements the 4-stage Logitech Unifying pairing handshake, persistent NVS credential storage, and hardware-accelerated AES-128 decryption (`mbedtls` on ESP32-S3 / `NRF_ECB` on nRF52840).
-- **Composite BLE 5.0 HID Profile**: Presents a single bonded Bluetooth device combining a 6KRO boot-compatible keyboard, 12-bit signed trackpad mouse with scroll wheel scaling, and 16-bit media/navigation keys (Volume, Mute, Home, Back).
-- **Smart BLE Broadcast (On-Demand Mode)**: Keeps Bluetooth silent while the Logitech keyboard is powered off or idle so mobile devices and tablets do **not** disable their on-screen touch keyboard, then automatically wakes and reconnects as soon as the keyboard turns on or transmits.
-- **4-Step Interactive PWA**:
-  - **Step 1 — Select Hardware Model**: Compare and pick between the 3 supported hardware models with clear summaries.
-  - **Step 2 — Wiring Diagram**: Standard colour-coded wiring diagrams (Red `+3.3V`, Black `0V/GND`, unique colours for every signal), GPIO conflict checks, and decoupling capacitor guidance.
-  - **Step 3 — Customise Firmware**: Configure BLE Broadcast Name, Smart BLE Broadcast On/Off and idle timeout, Cursor Speed Multiplier, Scroll Direction, BLE TX Power, and LED / Power options.
-  - **Step 4 — Download Firmware**: Export complete, ready-to-compile Arduino `.ino` / `.h`, PlatformIO `platformio.ini`, or Zephyr/nRF Connect SDK projects tailored to your exact pinout and settings.
-  - **Offline-Ready PWA**: Installable on desktop or mobile and automatically deployed to GitHub Pages via GitHub Actions.
+- **Composite BLE 5.0 HID Profile**: Presents a single bonded Bluetooth device combining a 6KRO boot-compatible keyboard, 12-bit signed trackpad mouse with configurable cursor & scroll wheel scaling, and 16-bit media/navigation keys (Volume, Mute, Home, Back).
+- **Smart BLE Broadcast (On-Demand Mode)**: Keeps Bluetooth silent while the Logitech keyboard is powered off or idle so tablets and phones do **not** hide their on-screen touch keyboard, then automatically wakes and reconnects as soon as the keyboard turns on or transmits.
 
 ---
 
-## Supported Hardware Topologies
+## Supported Hardware Models
 
-| Topology | Hardware Required | Radio / USB Link | Toolchain | Best For |
+| Model | Hardware Required | Radio / USB Link | Toolchain | Best For |
 | :--- | :--- | :--- | :--- | :--- |
 | **ESP32-S3-Zero + NRF24L01+** *(Default)* | ESP32-S3-Zero (`ESP32-S3FH4R2`) + 8-pin `NRF24L01+` + 10 µF cap | 2.4 GHz Nordic ESB over FSPI (no Logitech USB dongle needed) | Arduino IDE (`esp32 v3.x` + `RF24`) / PlatformIO | Compact, low-cost dongle-less wireless bridge |
 | **ESP32-S3-Zero USB-C OTG (Y-Splitter)** | ESP32-S3-Zero + Powered USB-C OTG Y-Splitter + Logitech Unifying USB-A receiver + 5V charger/power bank | Native ESP-IDF 12 Mbps Full-Speed USB Host (`GPIO 19`/`20`) | Arduino IDE / PlatformIO | Zero-solder USB dongle bridge (host device stays 100% wireless over BLE) |
@@ -251,7 +265,7 @@ Looking at the top of a standard 8-pin **NRF24L01+** module with the PCB antenna
 | **7** | `MISO` | **Purple** | `GPIO 13` | FSPI Data In |
 | **8** | `IRQ` | **White** | `GPIO 8` | Active-low hardware RX interrupt (`INPUT_PULLUP`) |
 
-*(All GPIO assignments can be customized in **Step 2: Wiring Diagram** before exporting firmware.)*
+*(All GPIO assignments can be customised in the online configurator at [https://mikeb747.github.io/Unify2Bluetooth/](https://mikeb747.github.io/Unify2Bluetooth/) before exporting firmware.)*
 
 ---
 
@@ -259,7 +273,7 @@ Looking at the top of a standard 8-pin **NRF24L01+** module with the PCB antenna
 
 When a Bluetooth HID keyboard stays permanently connected to a tablet or phone, the OS typically hides the on-screen touch keyboard—even when the physical Logitech keyboard is switched off.
 
-Enabling the **Smart BLE Broadcast** switch in **Step 3: Customise Firmware** compiles `#define BLE_ONLY_WHEN_KBD_ACTIVE 1` into the firmware:
+Enabling the **Smart BLE Broadcast** switch (`#define BLE_ONLY_WHEN_KBD_ACTIVE 1`, enabled by default) solves this cleanly:
 1. **At Boot**: Bluetooth stays completely silent (`Standby`, Dim Amber LED), leaving your tablet or phone's on-screen keyboard fully active.
 2. **On Keyboard Wake / Keypress**: The moment your Logitech keyboard powers on, pairs, or transmits any valid RF frame (`0x50`/`0x51` wake-up, `0x40` keep-alive, key, trackpad, or media key), the bridge starts BLE advertising and your bonded Bluetooth device reconnects automatically.
 3. **On Keyboard Power-Off / Idle**: After the configured idle timeout (`15s`, `30s` default, `60s`, `2m`, or `5m`) with zero RF packets from the keyboard, the bridge cleanly disconnects the BLE session and stops advertising, immediately restoring your on-screen touch keyboard.
@@ -269,7 +283,7 @@ Enabling the **Smart BLE Broadcast** switch in **Step 3: Customise Firmware** co
 
 ## Button Controls & RGB LED Status Guide
 
-The ESP32-S3-Zero has two tactile buttons (**`B`** = BOOT / `GPIO 0`, **`R`** = RESET) and an onboard WS2812 RGB LED on **`GPIO 21`** *(note: this board swaps Red and Green channels, which the generated firmware automatically corrects in `setStatusLed`)*.
+The ESP32-S3-Zero has two tactile buttons (**`B`** = BOOT / `GPIO 0`, **`R`** = RESET) and an onboard WS2812 RGB LED on **`GPIO 21`** *(note: this board swaps Red and Green channels, which the firmware automatically corrects in `setStatusLed`)*.
 
 ### Onboard Button Actions
 - **Hold `B` for 2 seconds**: Enter 25-second **Unifying Pairing Mode** (switch your Logitech keyboard **OFF → ON** nearby to pair and save the RF address & AES-128 key to NVS Flash).
@@ -290,11 +304,11 @@ The ESP32-S3-Zero has two tactile buttons (**`B`** = BOOT / `GPIO 0`, **`R`** = 
 
 ## Building & Flashing the Firmware
 
-### Arduino IDE 2.x Prerequisites
+### Arduino IDE 2.x Prerequisites (ESP32-S3-Zero)
 1. **Boards Manager**: Install **`esp32` by Espressif Systems — version `3.x`** (e.g. `3.3.x`).
    > Do **not** install `esp32` Core `4.0+`, which removed the legacy `BLEDevice.h` headers used by this sketch.
-2. **Library Manager**: Install **`RF24` by TMRh20** (`v1.4.9+`) for the NRF24L01+ topology.
-3. Open the web app, select your model, configure your wiring and firmware options, and click **Download All** in **Step 4: Download Firmware**. Place all downloaded `.ino` and `.h` files inside a folder named `esp32_s3_zero_unifying_bridge/`.
+2. **Library Manager**: Install **`RF24` by TMRh20** (`v1.4.9+`) for the NRF24L01+ model.
+3. Open [`firmware/esp32_s3_zero_nrf24/esp32_s3_zero_nrf24.ino`](./firmware/esp32_s3_zero_nrf24/esp32_s3_zero_nrf24.ino) or [`firmware/esp32_s3_zero_usbc_otg/esp32_s3_zero_usbc_otg.ino`](./firmware/esp32_s3_zero_usbc_otg/esp32_s3_zero_usbc_otg.ino) directly in Arduino IDE (or generate a custom `.zip` at [https://mikeb747.github.io/Unify2Bluetooth/](https://mikeb747.github.io/Unify2Bluetooth/)).
 
 ### Required Arduino IDE `Tools` Menu Settings
 | Setting | Value |
@@ -304,7 +318,7 @@ The ESP32-S3-Zero has two tactile buttons (**`B`** = BOOT / `GPIO 0`, **`R`** = 
 | **CPU Frequency** | `240MHz (WiFi)` |
 | **Flash Mode / Flash Size** | `QIO 80MHz` / `4MB (32Mb)` |
 | **PSRAM** | `QSPI PSRAM` *(matches 2MB Quad PSRAM inside `ESP32-S3FH4R2`)* |
-| **USB Mode** | `Hardware CDC and JTAG` *(or `USB-OTG (TinyUSB)` for native OTG mode)* |
+| **USB Mode** | `Hardware CDC and JTAG` *(or `USB-OTG (TinyUSB)` for USB-C OTG mode)* |
 
 ### First-Time Pairing Sequence
 1. Upload the sketch, tap **`R` (RESET)**, and open Serial Monitor at **`115200`** baud.
@@ -312,59 +326,10 @@ The ESP32-S3-Zero has two tactile buttons (**`B`** = BOOT / `GPIO 0`, **`R`** = 
 3. Flip your Logitech K400 Plus power switch **OFF → ON** within ~30 cm of the NRF24L01+. Serial Monitor will print `[PAIR] SUCCESS! Pinned live on ch=...` along with the derived 16-byte `[AESKEY]`.
 4. Open **Settings → Bluetooth** on any Bluetooth-enabled device (tablet, phone, laptop, desktop, or smart TV) and pair **`Logitech K400+ Bridge`**. The LED turns **Green** and typing, trackpad cursor, two-finger scroll, and media keys work immediately.
 
----
-
-## Running the Workbench PWA Locally & Deploying to GitHub Pages
-
-### Local Development
-Requires **Node.js 20+**:
-
-```bash
-npm install
-npm run dev      # Starts Vite dev server on http://localhost:3000
-npm run lint     # Runs TypeScript type-checking (tsc --noEmit)
-npm run build    # Produces production PWA bundle in dist/
-npm run preview  # Previews the production build locally
-```
-
-### Automatic GitHub Pages Deployment
-This repository includes `.github/workflows/deploy-pwa.yml`, which automatically builds and deploys the installable PWA whenever you push to `main` or `master` (or trigger it manually via **Actions → Build and Deploy PWA to GitHub Pages → Run workflow**):
-
-1. In your GitHub repository, open **Settings → Pages**.
-2. Under **Build and deployment → Source**, select **GitHub Actions**.
-3. Push to `main` (or run the workflow manually) — the workflow automatically configures `VITE_BASE_PATH` for your repository path, generates the Service Worker + Web App Manifest via `vite-plugin-pwa`, and publishes `dist/`.
-
----
-
-## Repository Structure
-
-```text
-├── .github/workflows/
-│   └── deploy-pwa.yml              # GitHub Actions workflow to build & deploy the PWA to GitHub Pages
-├── public/
-│   ├── icon.svg                    # Vector app icon
-│   ├── pwa-192x192.png             # Standard PWA icons & maskable icon
-│   ├── pwa-512x512.png
-│   ├── pwa-maskable-512x512.png
-│   └── apple-touch-icon.png
-├── src/
-│   ├── App.tsx                     # 4-step workflow layout, model selector, & localStorage persistence
-│   ├── data/
-│   │   └── s3ZeroHardware.ts       # ESP32-S3-Zero, nRF52840, & NRF24 pinouts and BridgeConfig defaults
-│   ├── components/
-│   │   ├── WiringStudio.tsx        # Step 2: Colour-coded wiring diagrams & GPIO pin mapper
-│   │   ├── K400HidLab.tsx          # Step 3: Customise Firmware (BLE name, Smart BLE, cursor, LED/power)
-│   │   ├── FirmwareExporter.tsx    # Step 4: Download Firmware (code viewer, checklist, & Download All)
-│   │   ├── PWAInstallButton.tsx    # In-app PWA install prompt
-│   │   └── OfflineIndicator.tsx    # Offline connectivity status banner
-│   ├── hooks/
-│   │   └── usePWAInstall.ts        # beforeinstallprompt & standalone display-mode hook
-│   └── utils/
-│       └── firmwareGenerator.ts    # Generates Arduino, PlatformIO, & Zephyr nRF52840 firmware files
-├── index.html                      # PWA & OpenGraph metadata
-├── vite.config.ts                  # Vite + vite-plugin-pwa + dynamic VITE_BASE_PATH config
-└── package.json
-```
+### SuperMini nRF52840 (nRF Connect SDK / Zephyr)
+1. Open [`firmware/supermini_nrf52840/`](./firmware/supermini_nrf52840/) in VS Code with the **nRF Connect SDK** extension and build with `west build -b promicro_nrf52840`.
+2. Connect your SuperMini nRF52840 via USB-C, double-tap `RST` to `GND` to mount the `NICENANO` drive, and drag `build/zephyr/zephyr.uf2` onto it.
+3. On first boot `LED0` fast-blinks in auto-pair mode—switch your Logitech keyboard **OFF → ON** nearby, then pair **`Logitech K400+ Bridge`** in your Bluetooth device settings.
 
 ---
 
