@@ -35,7 +35,8 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
     setPinnedNet((prev) => (prev === net ? null : net));
 
   const isNrf52SingleChip = config.topology === 'nrf52840_single_chip';
-  const isNrf24 = config.topology === 'nrf24_rf_emulator';
+  const isNrf24Multi = config.topology === 'nrf24_multi_device';
+  const isNrf24 = config.topology === 'nrf24_rf_emulator' || isNrf24Multi;
   const isUsbCOtg = config.topology === 'usbc_native_otg';
 
   const assignablePads = S3_ZERO_PADS.filter((p) => p.canAssignUsbData && p.gpio !== null);
@@ -781,7 +782,9 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
               <div className="flex items-center gap-2 text-xs text-slate-400">
                 <span className="font-semibold text-slate-200">
-                  {isNrf24
+                  {isNrf24Multi
+                    ? 'ESP32-S3-Zero + NRF24L01+ Multi-Device Wiring Diagram'
+                    : isNrf24
                     ? 'ESP32-S3-Zero + NRF24L01+ Wiring Diagram'
                     : 'ESP32-S3-Zero + Powered USB-C OTG Y-Splitter Diagram'}
                 </span>
@@ -2010,6 +2013,72 @@ export const WiringStudio: React.FC<WiringStudioProps> = ({
                     : 'Flash the ESP32-S3-Zero directly on your PC first, then plug it into the Y-splitter with a 5V charger and the Logitech Unifying dongle.'}
                 </span>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Dedicated Multi-Device Pairing & B Button Hold Guide (Only on 4th Model) */}
+      {isNrf24Multi && (
+        <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-base font-semibold text-slate-100">
+                Multi-Device Pairing &amp; Onboard B Button Controls
+              </h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Same 8 wires — hardware 6-pipe MultiCeiver listens to up to 5 paired Logitech
+                Unifying devices simultaneously on one shared channel
+              </p>
+            </div>
+            <div className="text-xs font-mono text-cyan-400 tabular-nums">
+              Pipe 1 (:00 Wake) · Pipe 0 (:01) · Pipes 2–5 (:02–:05)
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="p-4 rounded-lg bg-slate-950 border border-slate-800 space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-xs font-mono">
+                <span className="font-bold text-fuchsia-300 tabular-nums">Hold B · 2 Seconds</span>
+                <span className="text-slate-400">Magenta LED</span>
+              </div>
+              <div className="text-sm font-semibold text-slate-100">Add Another Device</div>
+              <p className="text-xs text-slate-400 leading-relaxed">
+                Hold onboard <code className="font-mono text-slate-200">B (GPIO 0)</code> until the
+                RGB LED turns solid Magenta at <span className="font-mono tabular-nums">2s</span>,
+                then release. Switch your new Logitech Unifying mouse or keyboard{' '}
+                <strong className="text-slate-200">OFF → ON</strong> within 60s to add it to the
+                next open slot (Slots 1–5) while keeping all existing devices paired.
+              </p>
+            </div>
+
+            <div className="p-4 rounded-lg bg-slate-950 border border-slate-800 space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-xs font-mono">
+                <span className="font-bold text-red-300 tabular-nums">Hold B · 10 Seconds</span>
+                <span className="text-slate-400">Red / Amber Flash</span>
+              </div>
+              <div className="text-sm font-semibold text-slate-100">Forget All Devices</div>
+              <p className="text-xs text-slate-400 leading-relaxed">
+                Keep holding onboard <code className="font-mono text-slate-200">B (GPIO 0)</code>{' '}
+                for a full <span className="font-mono tabular-nums">10s</span> until the RGB LED
+                flashes Red/Amber. Wipes all 5 Unifying device slots and AES-128 keys from NVS
+                flash and opens fresh pairing for Device 1.
+              </p>
+            </div>
+
+            <div className="p-4 rounded-lg bg-slate-950 border border-slate-800 space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-xs font-mono">
+                <span className="font-bold text-emerald-300 tabular-nums">Slots 1–5 · Live</span>
+                <span className="text-slate-400">Green / Cyan LED</span>
+              </div>
+              <div className="text-sm font-semibold text-slate-100">
+                Simultaneous Keyboard + 5-Btn Mouse
+              </div>
+              <p className="text-xs text-slate-400 leading-relaxed">
+                Any combination of Unifying keyboards, trackpads, 5-button mice (Left, Right,
+                Middle, Back, Forward + wheel), or numpads work at the exact same time—merging click
+                and modifier states across slots over one Bluetooth 5.0 connection.
+              </p>
             </div>
           </div>
         </div>

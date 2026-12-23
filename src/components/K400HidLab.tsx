@@ -12,7 +12,8 @@ export const K400HidLab: React.FC<K400HidLabProps> = ({
   onChangeConfig,
 }) => {
   const isNrf52 = config.topology === 'nrf52840_single_chip';
-  const isNrf24 = config.topology === 'nrf24_rf_emulator';
+  const isNrf24Multi = config.topology === 'nrf24_multi_device';
+  const isNrf24 = config.topology === 'nrf24_rf_emulator' || isNrf24Multi;
 
   return (
     <section id="step-3-customise" className="scroll-mt-20 space-y-6">
@@ -215,11 +216,13 @@ export const K400HidLab: React.FC<K400HidLabProps> = ({
               </p>
             </div>
 
-            {/* Cursor Speed Multiplier */}
+            {/* Cursor / Trackpad Speed Multiplier */}
             <div className="p-3.5 bg-slate-950 border border-slate-800 rounded-lg space-y-2">
               <div className="flex items-center justify-between text-xs">
                 <label htmlFor="cursor-speed-slider" className="font-medium text-slate-200">
-                  Cursor Speed Multiplier
+                  {isNrf24Multi
+                    ? 'Trackpad Speed Multiplier (Combo Keyboards)'
+                    : 'Cursor Speed Multiplier'}
                 </label>
                 <span className="font-mono font-semibold text-cyan-400 tabular-nums">
                   {config.trackpadSpeedMultiplier.toFixed(1)}x
@@ -246,6 +249,40 @@ export const K400HidLab: React.FC<K400HidLabProps> = ({
                 <span>2.6x (Fast Sweep)</span>
               </div>
             </div>
+
+            {/* External Unifying Mouse Speed Multiplier (Only on 4th Multi-Device Model) */}
+            {isNrf24Multi && (
+              <div className="p-3.5 bg-slate-950 border border-slate-800 rounded-lg space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <label htmlFor="mouse-speed-slider" className="font-medium text-slate-200">
+                    External Mouse Speed Multiplier (5-Btn Unifying Mice)
+                  </label>
+                  <span className="font-mono font-semibold text-cyan-400 tabular-nums">
+                    {config.mouseSpeedMultiplier.toFixed(1)}x
+                  </span>
+                </div>
+                <input
+                  id="mouse-speed-slider"
+                  type="range"
+                  min={0.5}
+                  max={3.0}
+                  step={0.1}
+                  value={config.mouseSpeedMultiplier}
+                  onChange={(e) =>
+                    onChangeConfig((prev) => ({
+                      ...prev,
+                      mouseSpeedMultiplier: parseFloat(e.target.value),
+                    }))
+                  }
+                  className="w-full accent-cyan-400 cursor-pointer h-2"
+                />
+                <div className="flex items-center justify-between text-[11px] text-slate-400 font-mono">
+                  <span>0.5x (High-DPI Mouse)</span>
+                  <span>1.0x (1:1 Native)</span>
+                  <span>3.0x (Fast Glide)</span>
+                </div>
+              </div>
+            )}
 
             {/* Scroll Speed Multiplier */}
             <div className="p-3.5 bg-slate-950 border border-slate-800 rounded-lg space-y-2">
@@ -324,6 +361,8 @@ export const K400HidLab: React.FC<K400HidLabProps> = ({
                   <div className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
                     {isNrf52
                       ? 'Fast Blink = Pairing · Slow Pulse = BLE Ready · Solid = Bluetooth Connected'
+                      : isNrf24Multi
+                      ? 'Magenta (2s B) = Add Device · Red/Amber Flash (10s B) = Forget All · Blue = Adv · Green = Connected'
                       : isNrf24
                       ? config.bleOnlyWhenDeviceActive
                         ? 'Dim Amber = BLE Standby · Magenta = Pairing · Blue = Advertising · Green = Connected'

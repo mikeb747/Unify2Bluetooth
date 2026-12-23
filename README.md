@@ -37,11 +37,12 @@ Instead of plugging a bulky USB-A dongle into your tablet or phone, a compact **
 
 ## Ready-to-Flash Default Firmware Folders
 
-Pre-generated firmware for all three hardware models is committed directly in this repository under `firmware/` using the default settings (`Logitech K400+ Bridge`, Smart BLE Broadcast **ON** with **30s** idle auto-disconnect, `1.4x` cursor speed, `1.0x` scroll speed, `0 dBm` BLE TX power, and default FSPI pins `GPIO 8–13`):
+Pre-generated firmware for all four hardware models is committed directly in this repository under `firmware/` using the default settings (`Logitech K400+ Bridge`, Smart BLE Broadcast **ON** with **30s** idle auto-disconnect, `1.4x` cursor/trackpad speed, `1.0x` external mouse speed, `1.0x` scroll speed, `+3 dBm` BLE TX power, and default FSPI pins `GPIO 8–13`):
 
 | Hardware Model | Repository Folder | Files Included | Toolchain |
 | :--- | :--- | :--- | :--- |
-| **ESP32-S3-Zero + NRF24L01+** | [`firmware/esp32_s3_zero_nrf24/`](./firmware/esp32_s3_zero_nrf24/) | `esp32_s3_zero_nrf24.ino`, `unifying_rf_protocol.h`, `ble_composite_hid.h`, `platformio.ini` | Arduino IDE (`esp32 v3.x` + `RF24`) / PlatformIO |
+| **ESP32-S3-Zero + NRF24L01+** *(Single Device)* | [`firmware/esp32_s3_zero_nrf24/`](./firmware/esp32_s3_zero_nrf24/) | `esp32_s3_zero_nrf24.ino`, `unifying_rf_protocol.h`, `ble_composite_hid.h`, `platformio.ini` | Arduino IDE (`esp32 v3.x` + `RF24`) / PlatformIO |
+| **ESP32-S3-Zero + NRF24L01+ Multi** *(Up to 5 Devices)* | [`firmware/esp32_s3_zero_nrf24_multi/`](./firmware/esp32_s3_zero_nrf24_multi/) | `esp32_s3_zero_nrf24_multi.ino`, `unifying_multi_rf_protocol.h`, `ble_composite_hid.h`, `platformio.ini` | Arduino IDE (`esp32 v3.x` + `RF24`) / PlatformIO |
 | **ESP32-S3-Zero USB-C OTG** | [`firmware/esp32_s3_zero_usbc_otg/`](./firmware/esp32_s3_zero_usbc_otg/) | `esp32_s3_zero_usbc_otg.ino`, `ble_composite_hid.h`, `platformio.ini` | Arduino IDE (`esp32 v3.x`) / PlatformIO |
 | **SuperMini nRF52840** | [`firmware/supermini_nrf52840/`](./firmware/supermini_nrf52840/) | `src/main.c`, `src/unifying_esb_mpsl.h`, `prj.conf`, `CMakeLists.txt` | nRF Connect SDK (Zephyr RTOS, `promicro_nrf52840`) |
 
@@ -62,8 +63,11 @@ Pre-generated firmware for all three hardware models is committed directly in th
 | Model | Hardware Required | Radio / USB Link | Toolchain | Best For |
 | :--- | :--- | :--- | :--- | :--- |
 | **ESP32-S3-Zero + NRF24L01+** *(Default)* | ESP32-S3-Zero (`ESP32-S3FH4R2`) + 8-pin `NRF24L01+` + 10 µF cap | 2.4 GHz Nordic ESB over FSPI (no Logitech USB dongle needed) | Arduino IDE (`esp32 v3.x` + `RF24`) / PlatformIO | Compact, low-cost dongle-less wireless bridge |
+| **ESP32-S3-Zero + NRF24L01+ Multi** *(Up to 5 Devices)* | ESP32-S3-Zero (`ESP32-S3FH4R2`) + 8-pin `NRF24L01+` + 10 µF cap | 6-Pipe Hardware MultiCeiver (`:00` Base + `:01`–`:05` Slots) | Arduino IDE (`esp32 v3.x` + `RF24`) / PlatformIO | Simultaneous Unifying keyboard + 5-button Unifying mouse / numpad (`2s` add / `10s` forget all) |
 | **ESP32-S3-Zero USB-C OTG (Y-Splitter)** | ESP32-S3-Zero + Powered USB-C OTG Y-Splitter + Logitech Unifying USB-A receiver + 5V charger/power bank | Native ESP-IDF 12 Mbps Full-Speed USB Host (`GPIO 19`/`20`) | Arduino IDE / PlatformIO | Zero-solder USB dongle bridge (host device stays 100% wireless over BLE) |
 | **SuperMini nRF52840** | SuperMini nRF52840 / nice!nano V2 | Single shared 2.4 GHz radio via Nordic MPSL Timeslots (ESB + BLE 5.0) | nRF Connect SDK (Zephyr RTOS, UF2 drag-and-drop) | Zero-wiring single-chip build with optional 3.7V LiPo battery |
+
+> **Peripheral Compatibility Note**: The dongle-less `NRF24L01+` and `SuperMini nRF52840` models pair directly with any **Logitech Unifying** peripheral marked with the orange Unifying star logo (keyboards, trackpads, 5-button mice, numpads). Proprietary non-Unifying 2.4 GHz mice without their original USB transceiver (for example, a lost-dongle Microsoft Wireless Mobile Mouse 4000) are permanently factory-mated in silicon with no over-the-air pairing handshake and cannot pair directly.
 
 > **Why USB-C OTG with a Powered Y-Splitter (and not GPIO Soft-Host)?** Genuine Logitech Unifying receivers (`046D:C52B`) are **Full-Speed (12 Mbps)** composite USB devices, which require the ESP32-S3's dedicated hardware USB OTG peripheral on `GPIO 19`/`20` (inside the USB-C port) rather than Low-Speed (1.5 Mbps) bit-banged GPIO Soft-Host. Because the ESP32-S3-Zero has only one USB-C port and no internal 5V boost converter, a **Powered USB-C OTG Y-Splitter** lets a 5V wall charger or power bank power both the S3-Zero and the Logitech dongle simultaneously with zero soldering—while the output to your Bluetooth device remains 100% wireless over BLE 5.0.
 
@@ -286,18 +290,23 @@ Enabling the **Smart BLE Broadcast** switch (`#define BLE_ONLY_WHEN_KBD_ACTIVE 1
 The ESP32-S3-Zero has two tactile buttons (**`B`** = BOOT / `GPIO 0`, **`R`** = RESET) and an onboard WS2812 RGB LED on **`GPIO 21`** *(note: this board swaps Red and Green channels, which the firmware automatically corrects in `setStatusLed`)*.
 
 ### Onboard Button Actions
-- **Hold `B` for 2 seconds**: Enter 25-second **Unifying Pairing Mode** (switch your Logitech keyboard **OFF → ON** nearby to pair and save the RF address & AES-128 key to NVS Flash).
-- **Short-tap `B`**: *(When Smart BLE Broadcast is ON)* Toggle immediately between **BLE Standby** and **Manual BLE Wake**.
+- **Single-Device NRF24 Model (`esp32_s3_zero_nrf24`)**:
+  - **Hold `B` for 2 seconds**: Enter 25-second **Unifying Pairing Mode** (switch your Logitech keyboard **OFF → ON** nearby to pair and save the RF address & AES-128 key to NVS Flash).
+- **Multi-Device NRF24 Model (`esp32_s3_zero_nrf24_multi`, up to 5 devices)**:
+  - **Hold `B` for 2 seconds (release before 10s)**: LED turns solid **Magenta** at 2s — release to open a 60-second **Add Another Device** window for the next free slot (`:01`–`:05`) without erasing existing paired devices.
+  - **Hold `B` for 10 seconds**: LED flashes **Red / Amber** at 10s and immediately **Forgets All Devices**, clearing all 5 slots from NVS Flash and starting fresh pairing for Slot 1.
+- **Short-tap `B` (< 2 seconds)**: *(When Smart BLE Broadcast is ON)* Toggle immediately between **BLE Standby** and **Manual BLE Wake**.
 - **Hold `B` → Tap `R` → Release `B`**: Enter USB-CDC Download Mode for Arduino flashing.
 
 ### RGB LED Color Reference
 | LED Color | Meaning |
 | :--- | :--- |
-| **Dim Amber** | Smart BLE Standby — BLE is OFF so touch devices keep their on-screen keyboard; listening for keyboard wake |
+| **Dim Amber** | Smart BLE Standby — BLE is OFF so touch devices keep their on-screen keyboard; listening for Unifying wake |
 | **Blue** | BLE 5.0 Advertising — ready for any Bluetooth device to pair or auto-reconnect |
 | **Green** | Connected to your Bluetooth device over BLE 5.0 Composite HID |
 | **Cyan Flash** | Live decoded HID packet forwarded over Bluetooth |
-| **Magenta** | Unifying Pairing Mode active (25s window — toggle keyboard OFF → ON) |
+| **Magenta** | Unifying Pairing / Add-Device Mode active (toggle Unifying keyboard or mouse OFF → ON) |
+| **Red / Amber Flash** | *(Multi-Device model)* 10-second `B` hold reached — all paired Unifying slots wiped from NVS |
 | **Blinking Red** | `NRF24L01+` SPI/power fault (`radio.begin()` failed — check 3.3V, GND, 10 µF cap, and SPI pins) |
 
 ---

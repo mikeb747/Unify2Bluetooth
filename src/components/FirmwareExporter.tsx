@@ -15,11 +15,14 @@ export const FirmwareExporter: React.FC<FirmwareExporterProps> = ({ config }) =>
   const [downloadedZip, setDownloadedZip] = useState<boolean>(false);
 
   const isNrf52 = config.topology === 'nrf52840_single_chip';
-  const isNrf24 = config.topology === 'nrf24_rf_emulator';
+  const isNrf24Multi = config.topology === 'nrf24_multi_device';
+  const isNrf24 = config.topology === 'nrf24_rf_emulator' || isNrf24Multi;
   const activeFile = files.find((f) => f.filename === activeFilename) || files[0];
 
   const folderName = isNrf52
     ? 'nrf52840_unifying_ble_bridge'
+    : isNrf24Multi
+    ? 'esp32_s3_zero_nrf24_multi'
     : 'esp32_s3_zero_unifying_bridge';
 
   const handleCopy = async (content: string, filename: string) => {
@@ -166,8 +169,23 @@ export const FirmwareExporter: React.FC<FirmwareExporterProps> = ({ config }) =>
                   ? `CE:${config.nrfCeGpio} CSN:${config.nrfCsnGpio} SCK:${config.nrfSckGpio} MOSI:${config.nrfMosiGpio} MISO:${config.nrfMisoGpio} IRQ:${config.nrfIrqGpio}`
                   : 'USB-C OTG Y-Splitter (GPIO 19/20)'}
               </code>
-              , cursor <code className="font-mono text-slate-200">{config.trackpadSpeedMultiplier.toFixed(1)}x</code>,
-              scroll <code className="font-mono text-slate-200">{config.scrollMultiplier.toFixed(1)}x</code>, and Smart BLE{' '}
+              , {isNrf24Multi ? 'trackpad' : 'cursor'}{' '}
+              <code className="font-mono text-slate-200">
+                {config.trackpadSpeedMultiplier.toFixed(1)}x
+              </code>
+              {isNrf24Multi && (
+                <>
+                  , mouse{' '}
+                  <code className="font-mono text-slate-200">
+                    {config.mouseSpeedMultiplier.toFixed(1)}x
+                  </code>
+                </>
+              )}
+              , scroll{' '}
+              <code className="font-mono text-slate-200">
+                {config.scrollMultiplier.toFixed(1)}x
+              </code>
+              , and Smart BLE{' '}
               <code className="font-mono text-slate-200">
                 {config.bleOnlyWhenDeviceActive ? 'ON' : 'OFF'}
               </code>
@@ -291,6 +309,8 @@ export const FirmwareExporter: React.FC<FirmwareExporterProps> = ({ config }) =>
               <div className="text-xs font-semibold text-slate-200">
                 {isNrf52
                   ? 'Flashing & First-Boot Pairing'
+                  : isNrf24Multi
+                  ? 'Flashing & Multi-Device Pairing (2s Add / 10s Forget All)'
                   : isNrf24
                   ? 'Flashing & First-Time Pairing'
                   : 'Flashing & Connecting (B & R Buttons)'}
@@ -342,13 +362,32 @@ export const FirmwareExporter: React.FC<FirmwareExporterProps> = ({ config }) =>
                       ? ' With Smart BLE Broadcast ON, the LED starts Dim Amber (Standby) until your keyboard wakes or you short-tap B.'
                       : ' The onboard RGB LED turns Blue while advertising over Bluetooth.'}
                   </li>
-                  {isNrf24 && (
-                    <li>
-                      Hold <strong className="text-slate-200">B (GPIO 0)</strong> for 2s until the
-                      RGB LED turns <strong className="text-fuchsia-300">Magenta</strong>, then
-                      switch your Logitech keyboard{' '}
-                      <strong className="text-slate-200">OFF → ON</strong> nearby to pair.
-                    </li>
+                  {isNrf24Multi ? (
+                    <>
+                      <li>
+                        On first boot (or anytime you want to add up to 5 Unifying devices), hold{' '}
+                        <strong className="text-slate-200">B (GPIO 0)</strong> for{' '}
+                        <strong className="text-fuchsia-300">2 seconds</strong> until the RGB LED
+                        turns <strong className="text-fuchsia-300">Magenta</strong>, release, and
+                        switch your Unifying keyboard or mouse{' '}
+                        <strong className="text-slate-200">OFF → ON</strong> nearby.
+                      </li>
+                      <li>
+                        To wipe every paired device from memory, hold{' '}
+                        <strong className="text-slate-200">B (GPIO 0)</strong> for{' '}
+                        <strong className="text-red-300">10 seconds</strong> until the RGB LED
+                        flashes <strong className="text-red-300">Red / Amber</strong>.
+                      </li>
+                    </>
+                  ) : (
+                    isNrf24 && (
+                      <li>
+                        Hold <strong className="text-slate-200">B (GPIO 0)</strong> for 2s until the
+                        RGB LED turns <strong className="text-fuchsia-300">Magenta</strong>, then
+                        switch your Logitech keyboard{' '}
+                        <strong className="text-slate-200">OFF → ON</strong> nearby to pair.
+                      </li>
+                    )
                   )}
                   <li>
                     Open Bluetooth settings on any Bluetooth-enabled device and pair{' '}

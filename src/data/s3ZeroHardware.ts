@@ -1,5 +1,6 @@
 export type WiringTopology =
   | 'nrf24_rf_emulator'
+  | 'nrf24_multi_device'
   | 'usbc_native_otg'
   | 'nrf52840_single_chip';
 
@@ -45,6 +46,7 @@ export interface BridgeConfig {
   bleOnlyWhenDeviceActive: boolean;
   bleIdleDisconnectSec: number;
   trackpadSpeedMultiplier: number;
+  mouseSpeedMultiplier: number;
   scrollMultiplier: number;
   invertScroll: boolean;
   enableRgbStatusLed: boolean;
@@ -69,6 +71,7 @@ export const DEFAULT_BRIDGE_CONFIG: BridgeConfig = {
   bleOnlyWhenDeviceActive: true,
   bleIdleDisconnectSec: 30,
   trackpadSpeedMultiplier: 1.4,
+  mouseSpeedMultiplier: 1.0,
   scrollMultiplier: 1.0,
   invertScroll: false,
   enableRgbStatusLed: true,

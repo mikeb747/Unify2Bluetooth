@@ -14,7 +14,7 @@ import { K400HidLab } from './components/K400HidLab';
 import { FirmwareExporter } from './components/FirmwareExporter';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { Check, Cpu, Layers, Radio, Usb, Zap } from 'lucide-react';
+import { Check, Cpu, Info, Layers, Radio, Usb, Zap } from 'lucide-react';
 
 const STORAGE_KEY = 'unifying_ble_bridge_config_v4';
 
@@ -26,6 +26,7 @@ interface HardwareModelMeta {
   icon: React.ComponentType<{ className?: string }>;
   summaryTitle: string;
   description: string;
+  compatibilityNote?: string;
   specs: {
     silicon: { value: string; detail: string };
     power: { value: string; detail: string };
@@ -49,6 +50,24 @@ const HARDWARE_MODELS: HardwareModelMeta[] = [
       power: { value: '5V USB-C (~70 mA)', detail: '3.3V LDO feeds NRF24 (+ 10 µF cap)' },
       hardware: { value: '8 Wires + 10 µF Cap', detail: 'No Logitech USB dongle needed' },
       bluetooth: { value: 'BLE 5.0 HID (0x1812)', detail: 'Works with Android, iOS, Windows, macOS, Linux' },
+    },
+  },
+  {
+    id: 'nrf24_multi_device',
+    name: 'ESP32-S3-Zero + NRF24L01+ Multi',
+    tagline: 'Up to 5 Unifying Devices · 8 Wires',
+    badge: 'Multi-Device · ~£10',
+    icon: Layers,
+    summaryTitle: 'Multi-Device ESP32-S3-Zero + NRF24L01+ Unifying Hub (Up to 5 Devices)',
+    description:
+      'Uses the exact same 8-wire ESP32-S3-Zero + NRF24L01+ build with hardware 6-pipe MultiCeiver firmware to pair and run up to 5 Logitech Unifying peripherals simultaneously (for example, a K400 Plus keyboard alongside an external 5-button Unifying mouse or numpad). Hold the onboard B button for 2 seconds to add another Unifying device, or hold B for 10 seconds to forget all paired devices—all merged into one wireless Bluetooth 5.0 Composite HID connection for any Bluetooth receiver.',
+    compatibilityNote:
+      'Compatible with any Logitech Unifying mouse, keyboard, trackpad, or numpad marked with the orange Unifying star logo. Non-Unifying proprietary 2.4 GHz mice without their original USB dongle (such as a lost-dongle Microsoft Wireless Mobile Mouse 4000) are permanently factory-mated in silicon with no over-the-air pairing mode and cannot pair directly.',
+    specs: {
+      silicon: { value: 'ESP32-S3FH4R2', detail: '6-Pipe MultiCeiver · Per-Slot AES-128' },
+      power: { value: '5V USB-C (~70 mA)', detail: '3.3V LDO feeds NRF24 (+ 10 µF cap)' },
+      hardware: { value: 'Up to 5 Unifying Slots', detail: 'Hold B 2s = Add · Hold B 10s = Forget All' },
+      bluetooth: { value: '5-Btn BLE 5.0 HID', detail: 'Merged Keyboard, 5-Btn Mouse, Wheel & Media' },
     },
   },
   {
@@ -200,13 +219,13 @@ export default function App() {
             </h1>
             <p className="text-sm text-slate-400 mt-1 max-w-3xl">
               Choose the microcontroller setup you want to build. Every option bridges Logitech
-              Unifying keyboards and trackpads to any standard Bluetooth LE device (tablets, phones,
-              laptops, desktops, or smart TVs).
+              Unifying peripherals to any standard Bluetooth LE device (tablets, phones, laptops,
+              desktops, or smart TVs).
             </p>
           </div>
 
-          {/* 3 Model Select Boxes */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {/* 4 Model Select Boxes */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
             {HARDWARE_MODELS.map((model) => {
               const Icon = model.icon;
               const isSelected = config.topology === model.id;
@@ -254,9 +273,9 @@ export default function App() {
                     </div>
                   </div>
 
-                  <div className="pt-3 border-t border-slate-800/80 flex items-center justify-between text-xs text-slate-400 font-mono">
-                    <span>{model.specs.silicon.value}</span>
-                    <span>{model.specs.hardware.value}</span>
+                  <div className="pt-3 border-t border-slate-800/80 flex items-center justify-between gap-2 text-xs text-slate-400 font-mono">
+                    <span className="truncate">{model.specs.silicon.value}</span>
+                    <span className="truncate text-right">{model.specs.hardware.value}</span>
                   </div>
                 </button>
               );
@@ -278,6 +297,16 @@ export default function App() {
                 {activeModel.description}
               </p>
             </div>
+
+            {activeModel.compatibilityNote && (
+              <div className="p-3.5 rounded-lg bg-slate-950 border border-slate-800 flex items-start gap-2.5 text-xs text-slate-300 leading-relaxed">
+                <Info className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-semibold text-slate-100">Peripheral Compatibility: </span>
+                  {activeModel.compatibilityNote}
+                </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-1">
               <div className="p-3.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1">
