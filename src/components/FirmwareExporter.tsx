@@ -83,7 +83,7 @@ export const FirmwareExporter: React.FC<FirmwareExporterProps> = ({ config }) =>
         },
         {
           setting: 'Radio Sharing Engine',
-          value: 'MPSL Timeslot + subsys/esb',
+          value: 'MPSL Timeslot + Direct NRF_RADIO',
           note: 'Interleaves 2 Mbps Logitech Unifying ESB RX between BLE 5.0 intervals',
         },
         {

@@ -16,7 +16,6 @@
 #include <string.h>
 #include <nrfx.h>
 #include <zephyr/kernel.h>
-#include <esb.h>
 
 #define UNIFYING_NVS_MAGIC            0x554E4931UL  /* "UNI1" */
 #define UNIFYING_RECEIVER_PID         0x8808U
@@ -256,84 +255,180 @@ static inline bool nrf52_ecb_decrypt_unifying_kbd(
   return true;
 }
 
-static inline void unifying_esb_queue_ack(uint8_t pipe, const uint8_t *data, uint8_t len) {
-  if (!data || len == 0 || len > 32) {
-    return;
-  }
-  struct esb_payload tx_ack = {
-    .length = len,
-    .pipe = pipe,
-    .noack = false,
-  };
-  memcpy(tx_ack.data, data, len);
-  (void)esb_write_payload(&tx_ack);
+/* Direct NRF_RADIO 2 Mbps Enhanced ShockBurst DPL PRX buffers & ACK queues.
+ * Runs exclusively inside MPSL timeslots (zero CONFIG_ESB / RADIO_IRQn conflict). */
+static uint8_t g_unifying_rx_buf[36] __attribute__((aligned(4)));
+static uint8_t g_unifying_tx_buf[36] __attribute__((aligned(4)));
+static uint8_t g_unifying_ack_data[2][32];
+static uint8_t g_unifying_ack_len[2];
+
+static inline uint8_t unifying_bit_rev8(uint8_t b) {
+  b = (uint8_t)(((b & 0xF0U) >> 4) | ((b & 0x0FU) << 4));
+  b = (uint8_t)(((b & 0xCCU) >> 2) | ((b & 0x33U) << 2));
+  b = (uint8_t)(((b & 0xAAU) >> 1) | ((b & 0x55U) << 1));
+  return b;
 }
 
-static inline void unifying_esb_init_prx(esb_event_handler handler) {
-  struct esb_config cfg = ESB_DEFAULT_CONFIG;
-  cfg.protocol = ESB_PROTOCOL_ESB_DPL;
-  cfg.bitrate = ESB_BITRATE_2MBPS;
-  cfg.mode = ESB_MODE_PRX;
-  cfg.crc = ESB_CRC_16BIT;
-  cfg.selective_auto_ack = false; /* Logitech DPL S1 ACK bit compatibility */
-  cfg.event_handler = handler;
-  (void)esb_init(&cfg);
+static inline uint32_t unifying_bswap32(uint32_t v) {
+  return ((v & 0xFF000000UL) >> 24) |
+         ((v & 0x00FF0000UL) >> 8)  |
+         ((v & 0x0000FF00UL) << 8)  |
+         ((v & 0x000000FFUL) << 24);
+}
+
+/* Matches Nordic nrf_esb.c addr_conv() bit-for-bit for nRF24L01+ on-air order */
+static inline uint32_t unifying_addr_conv(const uint8_t base4[4]) {
+  uint32_t inp = ((uint32_t)base4[3] << 24) | ((uint32_t)base4[2] << 16) |
+                 ((uint32_t)base4[1] << 8)  | ((uint32_t)base4[0]);
+  inp = (inp & 0xF0F0F0F0UL) >> 4 | (inp & 0x0F0F0F0FUL) << 4;
+  inp = (inp & 0xCCCCCCCCUL) >> 2 | (inp & 0x33333333UL) << 2;
+  inp = (inp & 0xAAAAAAAAUL) >> 1 | (inp & 0x55555555UL) << 1;
+  return unifying_bswap32(inp);
+}
+
+static inline void unifying_radio_flush_acks(void) {
+  g_unifying_ack_len[0] = 0;
+  g_unifying_ack_len[1] = 0;
+}
+
+static inline void unifying_radio_queue_ack(uint8_t pipe, const uint8_t *data, uint8_t len) {
+  if (pipe > 1 || !data || len == 0 || len > 32) {
+    return;
+  }
+  memcpy(g_unifying_ack_data[pipe], data, len);
+  g_unifying_ack_len[pipe] = len;
+}
+
+static inline void unifying_radio_stop(void) {
+  NRF_RADIO->INTENCLR = 0xFFFFFFFFUL;
+  NRF_RADIO->SHORTS = 0;
+  NRF_RADIO->EVENTS_DISABLED = 0;
+  NRF_RADIO->TASKS_DISABLE = 1;
+  uint32_t guard = 4000U;
+  while (NRF_RADIO->EVENTS_DISABLED == 0 && --guard > 0U) {
+    /* Wait for hardware radio disable */
+  }
+  NRF_RADIO->EVENTS_END = 0;
+  NRF_RADIO->EVENTS_READY = 0;
+  NRF_RADIO->EVENTS_DISABLED = 0;
+}
+
+static inline void unifying_radio_init_prx(void) {
+  NRF_RADIO->POWER = 1;
+  unifying_radio_stop();
+
+  NRF_RADIO->MODE = (RADIO_MODE_MODE_Nrf_2Mbit << RADIO_MODE_MODE_Pos);
+  NRF_RADIO->MODECNF0 = (RADIO_MODECNF0_RU_Fast << RADIO_MODECNF0_RU_Pos) |
+                        (RADIO_MODECNF0_DTX_Center << RADIO_MODECNF0_DTX_Pos);
+  NRF_RADIO->TXPOWER = (RADIO_TXPOWER_TXPOWER_Pos4dBm << RADIO_TXPOWER_TXPOWER_Pos);
+  NRF_RADIO->TIFS = 150U;
+
+  /* Enhanced ShockBurst DPL framing: 6-bit LENGTH, 0-bit S0, 3-bit S1 (PID + NO_ACK) */
+  NRF_RADIO->PCNF0 = (6UL << RADIO_PCNF0_LFLEN_Pos) |
+                     (0UL << RADIO_PCNF0_S0LEN_Pos) |
+                     (3UL << RADIO_PCNF0_S1LEN_Pos) |
+                     (RADIO_PCNF0_S1INCL_Include << RADIO_PCNF0_S1INCL_Pos);
+
+  /* 4-byte BASE + 1-byte PREFIX = 5-byte address, Big-Endian (nRF24L01+), no whitening */
+  NRF_RADIO->PCNF1 = (32UL << RADIO_PCNF1_MAXLEN_Pos) |
+                     (0UL << RADIO_PCNF1_STATLEN_Pos) |
+                     (4UL << RADIO_PCNF1_BALEN_Pos) |
+                     (RADIO_PCNF1_ENDIAN_Big << RADIO_PCNF1_ENDIAN_Pos) |
+                     (RADIO_PCNF1_WHITEEN_Disabled << RADIO_PCNF1_WHITEEN_Pos);
+
+  /* 16-bit CCITT CRC including address bytes (matching nRF24L01+ hardware CRC) */
+  NRF_RADIO->CRCCNF = (RADIO_CRCCNF_LEN_Two << RADIO_CRCCNF_LEN_Pos) |
+                      (RADIO_CRCCNF_SKIPADDR_Include << RADIO_CRCCNF_SKIPADDR_Pos);
+  NRF_RADIO->CRCPOLY = 0x11021UL;
+  NRF_RADIO->CRCINIT = 0xFFFFUL;
+}
+
+static inline void unifying_radio_start_rx(void) {
+  NRF_RADIO->PACKETPTR = (uint32_t)g_unifying_rx_buf;
+  NRF_RADIO->SHORTS = RADIO_SHORTS_READY_START_Msk | RADIO_SHORTS_END_DISABLE_Msk;
+  NRF_RADIO->EVENTS_END = 0;
+  NRF_RADIO->EVENTS_READY = 0;
+  NRF_RADIO->EVENTS_DISABLED = 0;
+  NRF_RADIO->INTENSET = RADIO_INTENSET_END_Msk;
+  NRF_RADIO->TASKS_RXEN = 1;
+}
+
+static inline void unifying_radio_send_ack_now(uint8_t pipe, uint8_t pid) {
+  uint8_t ack_len = (pipe <= 1) ? g_unifying_ack_len[pipe] : 0;
+  g_unifying_tx_buf[0] = ack_len;
+  g_unifying_tx_buf[1] = (uint8_t)((pid & 0x03U) << 1);
+  if (ack_len > 0) {
+    memcpy(&g_unifying_tx_buf[2], g_unifying_ack_data[pipe], ack_len);
+  }
+
+  uint32_t guard = 4000U;
+  while (NRF_RADIO->EVENTS_DISABLED == 0 && --guard > 0U) {
+    /* Wait for END_DISABLE shortcut to complete */
+  }
+
+  NRF_RADIO->TXADDRESS = pipe & 0x07U;
+  NRF_RADIO->PACKETPTR = (uint32_t)g_unifying_tx_buf;
+  NRF_RADIO->SHORTS = RADIO_SHORTS_READY_START_Msk | RADIO_SHORTS_END_DISABLE_Msk;
+  NRF_RADIO->EVENTS_END = 0;
+  NRF_RADIO->EVENTS_DISABLED = 0;
+  NRF_RADIO->TASKS_TXEN = 1;
+
+  guard = 25000U;
+  while (NRF_RADIO->EVENTS_DISABLED == 0 && --guard > 0U) {
+    /* Complete ACK TX (~150-240 us max) before re-entering PRX */
+  }
+  NRF_RADIO->EVENTS_END = 0;
+  NRF_RADIO->EVENTS_DISABLED = 0;
 }
 
 static inline void unifying_esb_apply_pairing_pipes(
     uint8_t stage, uint8_t rf_ch,
     const uint8_t *pipe0_ack22, const uint8_t *pipe1_ack22) {
-  uint8_t base0[4];
-  uint8_t base1[4];
-  uint8_t prefixes[8] = { 0 };
-  uint8_t num_pipes = 1;
+  uint32_t prefix0 = 0;
 
   if (stage == 1) {
-    memcpy(base0, UNIFYING_PAIRING_ADDR, 4);
-    prefixes[0] = UNIFYING_PAIRING_ADDR[4];
-    num_pipes = 1;
+    NRF_RADIO->BASE0 = unifying_addr_conv(UNIFYING_PAIRING_ADDR);
+    prefix0 = unifying_bit_rev8(UNIFYING_PAIRING_ADDR[4]);
+    NRF_RADIO->PREFIX0 = prefix0;
+    NRF_RADIO->RXADDRESSES = (1UL << 0);
   } else if (stage == 2) {
     /* Pipe 0: assigned Slot 1 (E7:A4:3C:71:01); Pipe 1: Pairing addr (BB:0A:DC:A5:75) */
-    memcpy(base0, UNIFYING_NEW_SLOT1_ADDR, 4);
-    prefixes[0] = UNIFYING_NEW_SLOT1_ADDR[4];
-    memcpy(base1, UNIFYING_PAIRING_ADDR, 4);
-    prefixes[1] = UNIFYING_PAIRING_ADDR[4];
-    (void)esb_set_base_address_1(base1);
-    num_pipes = 2;
+    NRF_RADIO->BASE0 = unifying_addr_conv(UNIFYING_NEW_SLOT1_ADDR);
+    NRF_RADIO->BASE1 = unifying_addr_conv(UNIFYING_PAIRING_ADDR);
+    prefix0 = unifying_bit_rev8(UNIFYING_NEW_SLOT1_ADDR[4]) |
+              ((uint32_t)unifying_bit_rev8(UNIFYING_PAIRING_ADDR[4]) << 8);
+    NRF_RADIO->PREFIX0 = prefix0;
+    NRF_RADIO->RXADDRESSES = (1UL << 0) | (1UL << 1);
   } else {
-    memcpy(base0, UNIFYING_NEW_SLOT1_ADDR, 4);
-    prefixes[0] = UNIFYING_NEW_SLOT1_ADDR[4];
-    num_pipes = 1;
+    NRF_RADIO->BASE0 = unifying_addr_conv(UNIFYING_NEW_SLOT1_ADDR);
+    prefix0 = unifying_bit_rev8(UNIFYING_NEW_SLOT1_ADDR[4]);
+    NRF_RADIO->PREFIX0 = prefix0;
+    NRF_RADIO->RXADDRESSES = (1UL << 0);
   }
 
-  (void)esb_set_base_address_0(base0);
-  (void)esb_set_prefixes(prefixes, num_pipes);
-  (void)esb_set_rf_channel(rf_ch);
+  NRF_RADIO->FREQUENCY = rf_ch;
 
-  esb_flush_tx();
-  if (num_pipes >= 2 && pipe1_ack22) {
-    unifying_esb_queue_ack(1, pipe1_ack22, 22);
+  unifying_radio_flush_acks();
+  if (stage == 2 && pipe1_ack22) {
+    unifying_radio_queue_ack(1, pipe1_ack22, 22);
   }
   if (pipe0_ack22) {
-    unifying_esb_queue_ack(0, pipe0_ack22, 22);
+    unifying_radio_queue_ack(0, pipe0_ack22, 22);
   }
 }
 
 static inline void unifying_esb_apply_live_pipes(
     const struct unifying_paired_state *dev, uint8_t rf_ch) {
-  uint8_t base0[4];
-  uint8_t prefixes[8] = { 0 };
+  uint32_t base_conv = unifying_addr_conv(dev->rf_addr);
 
   /* Pipe 0: Assigned Slot (:01); Pipe 1: Receiver Base wake-up (:00) */
-  memcpy(base0, dev->rf_addr, 4);
-  prefixes[0] = dev->rf_addr[4];
-  prefixes[1] = 0x00;
-
-  (void)esb_set_base_address_0(base0);
-  (void)esb_set_base_address_1(base0);
-  (void)esb_set_prefixes(prefixes, 2);
-  (void)esb_set_rf_channel(rf_ch);
-  esb_flush_tx();
+  NRF_RADIO->BASE0 = base_conv;
+  NRF_RADIO->BASE1 = base_conv;
+  NRF_RADIO->PREFIX0 = unifying_bit_rev8(dev->rf_addr[4]) |
+                       ((uint32_t)unifying_bit_rev8(0x00U) << 8);
+  NRF_RADIO->RXADDRESSES = (1UL << 0) | (1UL << 1);
+  NRF_RADIO->FREQUENCY = rf_ch;
+  unifying_radio_flush_acks();
 }
 
 /* Implemented in src/main.c via bt_hids_inp_rep_send() */

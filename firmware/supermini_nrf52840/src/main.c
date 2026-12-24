@@ -36,7 +36,6 @@
 #include <zephyr/sys/printk.h>
 #include <bluetooth/services/hids.h>
 #include <mpsl_timeslot.h>
-#include <esb.h>
 #include "unifying_esb_mpsl.h"
 
 #define BLE_DEVICE_NAME           "Logitech Bridge"
@@ -261,10 +260,8 @@ static void handle_pairing_rx_isr(const uint8_t *rx, uint8_t len) {
     unifying_set_checksum(pair_ctx.stage1_ack, 22);
 
     /* Open Pipe 0 on Slot 1 (1F 02 ACK) + Pipe 1 on Pairing Addr (1F 01 ACK) */
-    (void)esb_stop_rx();
     unifying_esb_apply_pairing_pipes(2, pair_ctx.cur_ch,
                                      pair_ctx.stage2_ack, pair_ctx.stage1_ack);
-    (void)esb_start_rx();
     pair_ctx.stage = 2;
     pair_ctx.got_ka_4001 = false;
     pair_ctx.stage_start_ms = now_ms;
@@ -275,9 +272,9 @@ static void handle_pairing_rx_isr(const uint8_t *rx, uint8_t len) {
   if (pair_ctx.stage == 2 && cmd == UNIFYING_FRAME_KEEPALIVE && sub == 0x01) {
     pair_ctx.got_ka_4001 = true;
     pair_ctx.stage_start_ms = now_ms;
-    esb_flush_tx();
-    unifying_esb_queue_ack(1, pair_ctx.stage1_ack, 22);
-    unifying_esb_queue_ack(0, pair_ctx.stage2_ack, 22);
+    unifying_radio_flush_acks();
+    unifying_radio_queue_ack(1, pair_ctx.stage1_ack, 22);
+    unifying_radio_queue_ack(0, pair_ctx.stage2_ack, 22);
     push_pair_evt(UNIFYING_PEVT_KA, 2, pair_ctx.cur_ch, len, rx);
     return;
   }
@@ -290,10 +287,8 @@ static void handle_pairing_rx_isr(const uint8_t *rx, uint8_t len) {
                              ((uint32_t)rx[6]);
     pair_ctx.stage2_ack[0] = rx[0];
     unifying_set_checksum(pair_ctx.stage2_ack, 22);
-    (void)esb_stop_rx();
     unifying_esb_apply_pairing_pipes(3, pair_ctx.cur_ch,
                                      pair_ctx.stage2_ack, NULL);
-    (void)esb_start_rx();
     pair_ctx.stage = 3;
     pair_ctx.stage_start_ms = now_ms;
     push_pair_evt(UNIFYING_PEVT_STAGE, 3, pair_ctx.cur_ch, len, rx);
@@ -302,8 +297,8 @@ static void handle_pairing_rx_isr(const uint8_t *rx, uint8_t len) {
 
   if (pair_ctx.stage == 3 && cmd == UNIFYING_FRAME_KEEPALIVE && sub == 0x02) {
     pair_ctx.stage_start_ms = now_ms;
-    esb_flush_tx();
-    unifying_esb_queue_ack(0, pair_ctx.stage2_ack, 22);
+    unifying_radio_flush_acks();
+    unifying_radio_queue_ack(0, pair_ctx.stage2_ack, 22);
     push_pair_evt(UNIFYING_PEVT_KA, 3, pair_ctx.cur_ch, len, rx);
     return;
   }
@@ -311,8 +306,8 @@ static void handle_pairing_rx_isr(const uint8_t *rx, uint8_t len) {
   if (pair_ctx.stage == 3 && cmd == UNIFYING_FRAME_PAIRING && sub == 0x03) {
     pair_ctx.stage3_ack[0] = rx[0];
     unifying_set_checksum(pair_ctx.stage3_ack, 22);
-    esb_flush_tx();
-    unifying_esb_queue_ack(0, pair_ctx.stage3_ack, 22);
+    unifying_radio_flush_acks();
+    unifying_radio_queue_ack(0, pair_ctx.stage3_ack, 22);
     pair_ctx.stage = 4;
     pair_ctx.got_ka_4003 = false;
     pair_ctx.stage_start_ms = now_ms;
@@ -321,10 +316,10 @@ static void handle_pairing_rx_isr(const uint8_t *rx, uint8_t len) {
   }
 
   if (pair_ctx.stage == 4 && cmd == UNIFYING_FRAME_KEEPALIVE && sub == 0x03) {
-    /* Flush TX FIFO so upcoming 4F 06 / 0F 06 gets a bare hardware Auto-ACK */
+    /* Flush TX ACK so upcoming 4F 06 / 0F 06 gets a bare Auto-ACK */
     pair_ctx.got_ka_4003 = true;
     pair_ctx.ka_4003_ms = now_ms;
-    esb_flush_tx();
+    unifying_radio_flush_acks();
     push_pair_evt(UNIFYING_PEVT_KA, 4, pair_ctx.cur_ch, len, rx);
     return;
   }
@@ -344,88 +339,81 @@ static void handle_pairing_rx_isr(const uint8_t *rx, uint8_t len) {
 
   /* Keep the active stage ACK armed on any other unexpected frame */
   if (pair_ctx.stage == 1) {
-    esb_flush_tx();
-    unifying_esb_queue_ack(0, pair_ctx.stage1_ack, 22);
+    unifying_radio_flush_acks();
+    unifying_radio_queue_ack(0, pair_ctx.stage1_ack, 22);
   } else if (pair_ctx.stage == 2) {
-    esb_flush_tx();
-    unifying_esb_queue_ack(1, pair_ctx.stage1_ack, 22);
-    unifying_esb_queue_ack(0, pair_ctx.stage2_ack, 22);
+    unifying_radio_flush_acks();
+    unifying_radio_queue_ack(1, pair_ctx.stage1_ack, 22);
+    unifying_radio_queue_ack(0, pair_ctx.stage2_ack, 22);
   } else if (pair_ctx.stage == 3) {
-    esb_flush_tx();
-    unifying_esb_queue_ack(0, pair_ctx.stage2_ack, 22);
+    unifying_radio_flush_acks();
+    unifying_radio_queue_ack(0, pair_ctx.stage2_ack, 22);
   } else if (pair_ctx.stage == 4 && !pair_ctx.got_ka_4003) {
-    esb_flush_tx();
-    unifying_esb_queue_ack(0, pair_ctx.stage3_ack, 22);
+    unifying_radio_flush_acks();
+    unifying_radio_queue_ack(0, pair_ctx.stage3_ack, 22);
   }
 }
 
-static void unifying_esb_rx_cb(const struct esb_evt *event) {
-  if (event->evt_id != ESB_EVENT_RX_RECEIVED) {
+static void process_unifying_rx_frame(const uint8_t *data, uint8_t length) {
+  if (!unifying_verify_checksum(data, length)) {
     return;
   }
 
-  struct esb_payload rx_payload;
-  while (esb_read_rx_payload(&rx_payload) == 0) {
-    if (!unifying_verify_checksum(rx_payload.data, rx_payload.length)) {
-      continue;
-    }
+  if (pairing_mode) {
+    handle_pairing_rx_isr(data, length);
+    return;
+  }
 
-    if (pairing_mode) {
-      handle_pairing_rx_isr(rx_payload.data, rx_payload.length);
-      continue;
-    }
+  last_kbd_activity_ms = k_uptime_get();
+  kbd_link_active = true;
 
-    last_kbd_activity_ms = k_uptime_get();
-    kbd_link_active = true;
+  uint8_t frame_type = data[1];
+  struct unifying_hid_msg msg = { 0 };
 
-    uint8_t frame_type = rx_payload.data[1];
-    struct unifying_hid_msg msg = { 0 };
-
-    if (frame_type == UNIFYING_FRAME_ENCRYPTED_KBD && rx_payload.length == 22 && paired_dev.valid) {
-      /* Decrypt 0xD3 AES-128 frame using nRF52840 hardware NRF_ECB (~5 us).
-       * Safe inside MPSL timeslot where the app owns NRF_ECB exclusively. */
-      msg.report_id = INPUT_REP_KBD_ID;
-      msg.length = INPUT_REP_KBD_LEN;
-      if (nrf52_ecb_decrypt_unifying_kbd(paired_dev.aes_key, rx_payload.data, msg.payload)) {
-        k_msgq_put(&hid_msgq, &msg, K_NO_WAIT);
-      }
-    } else if (frame_type == UNIFYING_FRAME_UNENC_KBD && rx_payload.length >= 10) {
-      msg.report_id = INPUT_REP_KBD_ID;
-      msg.length = INPUT_REP_KBD_LEN;
-      msg.payload[0] = rx_payload.data[2];
-      msg.payload[1] = 0x00;
-      memcpy(&msg.payload[2], &rx_payload.data[3], 6);
+  if (frame_type == UNIFYING_FRAME_ENCRYPTED_KBD && length == 22 && paired_dev.valid) {
+    /* Decrypt 0xD3 AES-128 frame using nRF52840 hardware NRF_ECB (~5 us).
+     * Safe inside MPSL timeslot where the app owns NRF_ECB exclusively. */
+    msg.report_id = INPUT_REP_KBD_ID;
+    msg.length = INPUT_REP_KBD_LEN;
+    if (nrf52_ecb_decrypt_unifying_kbd(paired_dev.aes_key, data, msg.payload)) {
       k_msgq_put(&hid_msgq, &msg, K_NO_WAIT);
-    } else if (frame_type == UNIFYING_FRAME_MOUSE_12BIT && rx_payload.length >= 10) {
-      /* Unpack 12-bit signed K400+ trackpad X/Y & vertical scroll wheel */
-      uint8_t buttons = rx_payload.data[2] & 0x1F;
-      int16_t dx = (int16_t)(rx_payload.data[4] | ((rx_payload.data[5] & 0x0F) << 8));
-      if (dx & 0x0800) dx |= (int16_t)0xF000;
-      int16_t dy = (int16_t)((rx_payload.data[5] >> 4) | (rx_payload.data[6] << 4));
-      if (dy & 0x0800) dy |= (int16_t)0xF000;
-      int8_t wheel = (int8_t)rx_payload.data[7];
-
-      msg.report_id = INPUT_REP_MOUSE_ID;
-      msg.length = INPUT_REP_MOUSE_LEN;
-      msg.payload[0] = buttons;
-      msg.payload[1] = (uint8_t)clamp_axis(dx * TRACKPAD_SPEED_SCALE);
-      msg.payload[2] = (uint8_t)clamp_axis(dy * TRACKPAD_SPEED_SCALE);
-      msg.payload[3] = (uint8_t)clamp_axis(wheel * TRACKPAD_SCROLL_SCALE);
-      k_msgq_put(&hid_msgq, &msg, K_NO_WAIT);
-    } else if (frame_type == UNIFYING_FRAME_MULTIMEDIA && rx_payload.length >= 10) {
-      msg.report_id = INPUT_REP_MEDIA_ID;
-      msg.length = INPUT_REP_MEDIA_LEN;
-      msg.payload[0] = rx_payload.data[2];
-      msg.payload[1] = rx_payload.data[3];
-      k_msgq_put(&hid_msgq, &msg, K_NO_WAIT);
-    } else if (frame_type == UNIFYING_FRAME_WAKEUP_SHORT || frame_type == UNIFYING_FRAME_WAKEUP_LONG) {
-      /* Activity marker already updated above to wake BLE in Smart Broadcast mode */
     }
+  } else if (frame_type == UNIFYING_FRAME_UNENC_KBD && length >= 10) {
+    msg.report_id = INPUT_REP_KBD_ID;
+    msg.length = INPUT_REP_KBD_LEN;
+    msg.payload[0] = data[2];
+    msg.payload[1] = 0x00;
+    memcpy(&msg.payload[2], &data[3], 6);
+    k_msgq_put(&hid_msgq, &msg, K_NO_WAIT);
+  } else if (frame_type == UNIFYING_FRAME_MOUSE_12BIT && length >= 10) {
+    /* Unpack 12-bit signed K400+ trackpad X/Y & vertical scroll wheel */
+    uint8_t buttons = data[2] & 0x1F;
+    int16_t dx = (int16_t)(data[4] | ((data[5] & 0x0F) << 8));
+    if (dx & 0x0800) dx |= (int16_t)0xF000;
+    int16_t dy = (int16_t)((data[5] >> 4) | (data[6] << 4));
+    if (dy & 0x0800) dy |= (int16_t)0xF000;
+    int8_t wheel = (int8_t)data[7];
+
+    msg.report_id = INPUT_REP_MOUSE_ID;
+    msg.length = INPUT_REP_MOUSE_LEN;
+    msg.payload[0] = buttons;
+    msg.payload[1] = (uint8_t)clamp_axis(dx * TRACKPAD_SPEED_SCALE);
+    msg.payload[2] = (uint8_t)clamp_axis(dy * TRACKPAD_SPEED_SCALE);
+    msg.payload[3] = (uint8_t)clamp_axis(wheel * TRACKPAD_SCROLL_SCALE);
+    k_msgq_put(&hid_msgq, &msg, K_NO_WAIT);
+  } else if (frame_type == UNIFYING_FRAME_MULTIMEDIA && length >= 10) {
+    msg.report_id = INPUT_REP_MEDIA_ID;
+    msg.length = INPUT_REP_MEDIA_LEN;
+    msg.payload[0] = data[2];
+    msg.payload[1] = data[3];
+    k_msgq_put(&hid_msgq, &msg, K_NO_WAIT);
+  } else if (frame_type == UNIFYING_FRAME_WAKEUP_SHORT || frame_type == UNIFYING_FRAME_WAKEUP_LONG) {
+    /* Activity marker already updated above to wake BLE in Smart Broadcast mode */
   }
 }
 
 /* =============================================================================
- * 4. MPSL TIMESLOT LIFECYCLE: SHARES INTERNAL RADIO BETWEEN ESB & BLE 5.0
+ * 4. MPSL TIMESLOT LIFECYCLE: DIRECT NRF_RADIO ESB + BLE 5.0 COEXISTENCE
  * ============================================================================= */
 static void mpsl_request_earliest_timeslot(void) {
   if (mpsl_session_id == 0xFFu) {
@@ -445,7 +433,7 @@ static void mpsl_request_earliest_timeslot(void) {
 
 static void start_esb_for_current_mode(void) {
   uint8_t ch = pairing_mode ? pair_ctx.cur_ch : active_rf_channel;
-  unifying_esb_init_prx(unifying_esb_rx_cb);
+  unifying_radio_init_prx();
 
   if (pairing_mode) {
     const uint8_t *p1_ack = (pair_ctx.stage == 2) ? pair_ctx.stage1_ack : NULL;
@@ -459,7 +447,45 @@ static void start_esb_for_current_mode(void) {
   } else {
     unifying_esb_apply_pairing_pipes(1, ch, NULL, NULL);
   }
-  (void)esb_start_rx();
+  unifying_radio_start_rx();
+}
+
+static void handle_radio_end_in_timeslot(void) {
+  if (!NRF_RADIO->EVENTS_END) {
+    return;
+  }
+  NRF_RADIO->EVENTS_END = 0;
+  NRF_RADIO->INTENCLR = RADIO_INTENCLR_END_Msk;
+
+  if (NRF_RADIO->CRCSTATUS == 1) {
+    uint8_t len = g_unifying_rx_buf[0] & 0x3FU;
+    uint8_t s1 = g_unifying_rx_buf[1] & 0x07U;
+    uint8_t pipe = (uint8_t)(NRF_RADIO->RXMATCH & 0x07U);
+    uint8_t pid = (s1 >> 1) & 0x03U;
+    uint8_t noack = s1 & 0x01U;
+
+    /* Copy RX payload locally before TX ACK reuses radio pipeline */
+    uint8_t rx_copy[32];
+    if (len > 32) {
+      len = 32;
+    }
+    if (len > 0) {
+      memcpy(rx_copy, (const void *)&g_unifying_rx_buf[2], len);
+    }
+
+    /* Send immediate hardware Auto-ACK (+ pre-queued ACK payload if armed) */
+    if (!noack) {
+      unifying_radio_send_ack_now(pipe, pid);
+    }
+
+    /* Process received Unifying packet and update next ACK / pipe config */
+    if (len >= 2) {
+      process_unifying_rx_frame(rx_copy, len);
+    }
+  }
+
+  /* Resume PRX listening immediately for the remainder of the timeslot */
+  unifying_radio_start_rx();
 }
 
 static mpsl_timeslot_signal_return_param_t *mpsl_timeslot_cb(
@@ -483,8 +509,7 @@ static mpsl_timeslot_signal_return_param_t *mpsl_timeslot_cb(
     case MPSL_TIMESLOT_SIGNAL_TIMER0:
       NRF_TIMER0->EVENTS_COMPARE[0] = 0;
       if (mpsl_esb_active) {
-        esb_stop_rx();
-        esb_disable();
+        unifying_radio_stop();
         mpsl_esb_active = false;
       }
 
@@ -506,8 +531,7 @@ static mpsl_timeslot_signal_return_param_t *mpsl_timeslot_cb(
 
     case MPSL_TIMESLOT_SIGNAL_OVERSTAYED:
       if (mpsl_esb_active) {
-        esb_stop_rx();
-        esb_disable();
+        unifying_radio_stop();
         mpsl_esb_active = false;
       }
       timeslot_rearm_needed = true;
@@ -515,7 +539,9 @@ static mpsl_timeslot_signal_return_param_t *mpsl_timeslot_cb(
       break;
 
     case MPSL_TIMESLOT_SIGNAL_RADIO:
-      /* Handled by ESB's registered RADIO handler during the active timeslot */
+      if (mpsl_esb_active) {
+        handle_radio_end_in_timeslot();
+      }
       break;
 
     default:
