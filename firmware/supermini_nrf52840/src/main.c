@@ -4,7 +4,7 @@
  *
  * Zero External Modules Required: NO NRF24L01+ and NO Logitech USB Dongle!
  * Target Board : SuperMini nRF52840 / Pro Micro nRF52840 / nice!nano V2
- * Build Target : west build -b promicro_nrf52840 -- -DCONFIG_BUILD_OUTPUT_UF2=y
+ * Build Target : west build -p always -b promicro_nrf52840/nrf52840/uf2 --no-sysbuild
  * Flashing     : Double-tap RST->GND to mount NICENANO drive, drag-and-drop zephyr.uf2
  *
  * Complete Firmware Features:
@@ -39,8 +39,8 @@
 #include <esb.h>
 #include "unifying_esb_mpsl.h"
 
-#define BLE_DEVICE_NAME           "Logitech K400+ Bridge"
-#define BLE_ONLY_WHEN_KBD_ACTIVE  1
+#define BLE_DEVICE_NAME           "Logitech Bridge"
+#define BLE_ONLY_WHEN_KBD_ACTIVE  0
 #define KBD_IDLE_DISCONNECT_MS    30000UL
 #define TRACKPAD_SPEED_SCALE      1.40f
 #define TRACKPAD_SCROLL_SCALE     1.00f

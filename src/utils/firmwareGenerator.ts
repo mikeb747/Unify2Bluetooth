@@ -51,7 +51,7 @@ export const generateFirmwareFiles = (config: BridgeConfig): GeneratedFirmwareFi
  *
  * Zero External Modules Required: NO NRF24L01+ and NO Logitech USB Dongle!
  * Target Board : SuperMini nRF52840 / Pro Micro nRF52840 / nice!nano V2
- * Build Target : west build -b promicro_nrf52840 -- -DCONFIG_BUILD_OUTPUT_UF2=y
+ * Build Target : west build -p always -b promicro_nrf52840/nrf52840/uf2 --no-sysbuild
  * Flashing     : Double-tap RST->GND to mount NICENANO drive, drag-and-drop zephyr.uf2
  *
  * Complete Firmware Features:
@@ -1202,8 +1202,8 @@ void unifying_bt_hids_notify(struct bt_conn *conn, uint8_t report_id,
 `;
 
     const prjConf = `# prj.conf — nRF Connect SDK (Zephyr RTOS) for SuperMini nRF52840
-# Target: promicro_nrf52840 (Zero External Modules: Native ESB + BLE 5.0 MPSL)
-# Build : west build -b promicro_nrf52840 -- -DCONFIG_BUILD_OUTPUT_UF2=y
+# Target: promicro_nrf52840/nrf52840/uf2 (Zero External Modules: Native ESB + BLE 5.0 MPSL)
+# Build : west build -p always -b promicro_nrf52840/nrf52840/uf2 --no-sysbuild
 
 # Bluetooth Low Energy 5.0 Composite HID Peripheral
 CONFIG_BT=y
@@ -1218,7 +1218,7 @@ CONFIG_BT_HIDS_MAX_CLIENT_COUNT=1
 CONFIG_BT_HIDS_INPUT_REP_MAX=3
 CONFIG_BT_HIDS_OUTPUT_REP_MAX=0
 CONFIG_BT_HIDS_FEATURE_REP_MAX=0
-CONFIG_BT_HIDS_ATTR_MAX=40
+CONFIG_BT_HIDS_ATTR_MAX=50
 CONFIG_BT_GATT_CHRC_POOL_SIZE=16
 CONFIG_BT_DIS=y
 CONFIG_BT_DIS_PNP=y

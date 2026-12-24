@@ -1,0 +1,75 @@
+name: Build SuperMini nRF52840 UF2
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - 'firmware/supermini_nrf52840/**'
+      - '.github/workflows/build-supermini-uf2.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-uf2:
+    name: Build zephyr.uf2 (promicro_nrf52840/nrf52840/uf2)
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/nrfconnect/sdk-nrf-toolchain:v2.9.0
+    env:
+      ACCEPT_JLINK_LICENSE: '1'
+      NCS_VERSION: 'v2.9.0'
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          path: repo
+
+      - name: Checkout nRF Connect SDK manifest
+        uses: actions/checkout@v4
+        with:
+          repository: nrfconnect/sdk-nrf
+          ref: v2.9.0
+          fetch-depth: 1
+          path: ncs/nrf
+
+      - name: Initialize West workspace (shallow)
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory '*'
+          cd ncs
+          if [ ! -d .west ]; then
+            west init -l nrf
+          fi
+          west update --narrow -o=--depth=1
+          west zephyr-export
+
+      - name: Build SuperMini nRF52840 firmware (zephyr.uf2)
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC1091
+          source "$GITHUB_WORKSPACE/ncs/zephyr/zephyr-env.sh"
+          west build \
+            -p always \
+            -b promicro_nrf52840/nrf52840/uf2 \
+            --no-sysbuild \
+            -d "$GITHUB_WORKSPACE/build" \
+            "$GITHUB_WORKSPACE/repo/firmware/supermini_nrf52840"
+          ls -lh "$GITHUB_WORKSPACE/build/zephyr/zephyr.uf2"
+
+      - name: Upload zephyr.uf2 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: supermini-nrf52840-uf2
+          path: |
+            build/zephyr/zephyr.uf2
+            build/zephyr/.config
+          if-no-files-found: error
+          retention-days: 30

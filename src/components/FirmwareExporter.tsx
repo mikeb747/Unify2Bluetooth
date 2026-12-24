@@ -73,13 +73,13 @@ export const FirmwareExporter: React.FC<FirmwareExporterProps> = ({ config }) =>
         },
         {
           setting: 'Board Target',
-          value: 'promicro_nrf52840',
-          note: 'Zephyr board target for SuperMini nRF52840 / nice!nano V2',
+          value: 'promicro_nrf52840/nrf52840/uf2',
+          note: 'Zephyr HWMv2 UF2 target for SuperMini / Pro Micro nRF52840',
         },
         {
           setting: 'Build Command',
-          value: 'west build -b promicro_nrf52840',
-          note: 'Outputs build/zephyr/zephyr.uf2 automatically via CONFIG_BUILD_OUTPUT_UF2=y',
+          value: 'west build -p always -b promicro_nrf52840/nrf52840/uf2 --no-sysbuild',
+          note: 'Also automated via GitHub Actions (.github/workflows/build-supermini-uf2.yml)',
         },
         {
           setting: 'Radio Sharing Engine',
@@ -157,7 +157,7 @@ export const FirmwareExporter: React.FC<FirmwareExporterProps> = ({ config }) =>
             <>
               Download a ready-to-build <code className="font-mono text-slate-200">.zip</code>{' '}
               project folder configured for{' '}
-              <code className="font-mono text-slate-200">promicro_nrf52840</code> with your Step 3
+              <code className="font-mono text-slate-200">promicro_nrf52840/nrf52840/uf2</code> with your Step 3
               settings, or copy any single file below.
             </>
           ) : (
@@ -320,7 +320,8 @@ export const FirmwareExporter: React.FC<FirmwareExporterProps> = ({ config }) =>
                   <li>
                     Extract <code className="font-mono text-slate-200">{folderName}.zip</code> and
                     build <code className="font-mono text-slate-200">zephyr.uf2</code> with{' '}
-                    <code className="font-mono text-slate-200">west build -b promicro_nrf52840</code>.
+                    <code className="font-mono text-slate-200">west build -p always -b promicro_nrf52840/nrf52840/uf2 --no-sysbuild</code>{' '}
+                    (or download <code className="font-mono text-cyan-300">supermini-nrf52840-uf2</code> from GitHub Actions).
                   </li>
                   <li>
                     Connect the <strong className="text-slate-200">SuperMini nRF52840</strong> via

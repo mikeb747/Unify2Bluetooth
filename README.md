@@ -336,9 +336,10 @@ The ESP32-S3-Zero has two tactile buttons (**`B`** = BOOT / `GPIO 0`, **`R`** = 
 4. Open **Settings → Bluetooth** on any Bluetooth-enabled device (tablet, phone, laptop, desktop, or smart TV) and pair **`Logitech K400+ Bridge`**. The LED turns **Green** and typing, trackpad cursor, two-finger scroll, and media keys work immediately.
 
 ### SuperMini nRF52840 (nRF Connect SDK / Zephyr)
-1. Open [`firmware/supermini_nrf52840/`](./firmware/supermini_nrf52840/) in VS Code with the **nRF Connect SDK** extension and build with `west build -b promicro_nrf52840`.
-2. Connect your SuperMini nRF52840 via USB-C, double-tap `RST` to `GND` to mount the `NICENANO` drive, and drag `build/zephyr/zephyr.uf2` onto it.
-3. On first boot `LED0` fast-blinks in auto-pair mode—switch your Logitech keyboard **OFF → ON** nearby, then pair **`Logitech K400+ Bridge`** in your Bluetooth device settings. Hold **`P0.17` to `GND` for 2 seconds** anytime to re-enter pairing mode.
+1. **Recommended (0 GB local install):** Push to GitHub and open **Actions → Build SuperMini nRF52840 UF2** (or click **Run workflow** manually), then download the **`supermini-nrf52840-uf2`** artifact containing `zephyr.uf2`.
+   - *Local build alternative:* inside [`firmware/supermini_nrf52840/`](./firmware/supermini_nrf52840/) run `west build -p always -b promicro_nrf52840/nrf52840/uf2 --no-sysbuild`.
+2. Connect your SuperMini nRF52840 via USB-C, double-tap `RST` to `GND` to mount the `NICENANO` drive, and drag `zephyr.uf2` onto it.
+3. The committed default build broadcasts continuously as **`Logitech Bridge`** (Smart BLE off) and fast-blinks `LED0` in auto-pair mode—switch your Logitech keyboard **OFF → ON** nearby, then pair **`Logitech Bridge`** in your Bluetooth device settings. Hold **`P0.17` (`017`) to `GND` for 2 seconds** anytime to re-enter pairing mode.
 
 ---
 
