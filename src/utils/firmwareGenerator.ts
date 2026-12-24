@@ -661,8 +661,13 @@ static void ble_start_advertising(void) {
   if (ble_adv_running || active_ble_conn) {
     return;
   }
+#ifdef BT_LE_ADV_CONN_FAST_1
+  int err = bt_le_adv_start(BT_LE_ADV_CONN_FAST_1, ble_ad, ARRAY_SIZE(ble_ad),
+                            ble_sd, ARRAY_SIZE(ble_sd));
+#else
   int err = bt_le_adv_start(BT_LE_ADV_CONN, ble_ad, ARRAY_SIZE(ble_ad),
                             ble_sd, ARRAY_SIZE(ble_sd));
+#endif
   if (err == 0) {
     ble_adv_running = true;
     printk("[BLE] Advertising as \\"%s\\"\\n", BLE_DEVICE_NAME);
