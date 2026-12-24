@@ -269,7 +269,7 @@ static inline void unifying_esb_queue_ack(uint8_t pipe, const uint8_t *data, uin
   (void)esb_write_payload(&tx_ack);
 }
 
-static inline void unifying_esb_init_prx(esb_event_handler_t handler) {
+static inline void unifying_esb_init_prx(esb_event_handler handler) {
   struct esb_config cfg = ESB_DEFAULT_CONFIG;
   cfg.protocol = ESB_PROTOCOL_ESB_DPL;
   cfg.bitrate = ESB_BITRATE_2MBPS;

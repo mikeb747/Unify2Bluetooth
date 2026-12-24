@@ -76,9 +76,8 @@
 static const struct gpio_dt_spec status_led = GPIO_DT_SPEC_GET(DT_ALIAS(led0), gpios);
 static const struct device *gpio0_dev = DEVICE_DT_GET(DT_NODELABEL(gpio0));
 
-/* Composite BLE HID service instance (0 output reports, 3 input reports) */
+/* Composite BLE HID service instance (3 input reports: KBD, Mouse, Media) */
 BT_HIDS_DEF(hids_obj,
-            0,
             INPUT_REP_KBD_LEN,
             INPUT_REP_MOUSE_LEN,
             INPUT_REP_MEDIA_LEN);
@@ -220,7 +219,7 @@ static int hid_service_init(void) {
   inp_rep->id = INPUT_REP_MEDIA_ID;
   hids_init_obj.inp_rep_group_init.cnt++;
 
-  hids_init_obj.inp_rep_group_init.perm = BT_GATT_PERM_READ_ENCRYPT;
+  /* Permissions enforced globally via CONFIG_BT_HIDS_DEFAULT_PERM_RW_ENCRYPT=y */
   hids_init_obj.is_kb = true;
   hids_init_obj.is_mouse = true;
 
@@ -360,7 +359,7 @@ static void handle_pairing_rx_isr(const uint8_t *rx, uint8_t len) {
   }
 }
 
-static void esb_event_handler(const struct esb_evt *event) {
+static void unifying_esb_rx_cb(const struct esb_evt *event) {
   if (event->evt_id != ESB_EVENT_RX_RECEIVED) {
     return;
   }
@@ -446,7 +445,7 @@ static void mpsl_request_earliest_timeslot(void) {
 
 static void start_esb_for_current_mode(void) {
   uint8_t ch = pairing_mode ? pair_ctx.cur_ch : active_rf_channel;
-  unifying_esb_init_prx(esb_event_handler);
+  unifying_esb_init_prx(unifying_esb_rx_cb);
 
   if (pairing_mode) {
     const uint8_t *p1_ack = (pair_ctx.stage == 2) ? pair_ctx.stage1_ack : NULL;
@@ -496,7 +495,7 @@ static mpsl_timeslot_signal_return_param_t *mpsl_timeslot_cb(
       next_slot_req.params.normal.distance_us = TIMESLOT_DISTANCE_US;
       next_slot_req.params.normal.length_us = TIMESLOT_LENGTH_US;
       ret_param.params.request.p_next = &next_slot_req;
-      ret_param.callback_action = MPSL_TIMESLOT_SIGNAL_ACTION_REQUEST_AND_END;
+      ret_param.callback_action = MPSL_TIMESLOT_SIGNAL_ACTION_REQUEST;
       break;
 
     case MPSL_TIMESLOT_SIGNAL_SESSION_IDLE:

@@ -125,9 +125,8 @@ export const generateFirmwareFiles = (config: BridgeConfig): GeneratedFirmwareFi
 static const struct gpio_dt_spec status_led = GPIO_DT_SPEC_GET(DT_ALIAS(led0), gpios);
 static const struct device *gpio0_dev = DEVICE_DT_GET(DT_NODELABEL(gpio0));
 
-/* Composite BLE HID service instance (0 output reports, 3 input reports) */
+/* Composite BLE HID service instance (3 input reports: KBD, Mouse, Media) */
 BT_HIDS_DEF(hids_obj,
-            0,
             INPUT_REP_KBD_LEN,
             INPUT_REP_MOUSE_LEN,
             INPUT_REP_MEDIA_LEN);
@@ -269,7 +268,7 @@ static int hid_service_init(void) {
   inp_rep->id = INPUT_REP_MEDIA_ID;
   hids_init_obj.inp_rep_group_init.cnt++;
 
-  hids_init_obj.inp_rep_group_init.perm = BT_GATT_PERM_READ_ENCRYPT;
+  /* Permissions enforced globally via CONFIG_BT_HIDS_DEFAULT_PERM_RW_ENCRYPT=y */
   hids_init_obj.is_kb = true;
   hids_init_obj.is_mouse = true;
 
@@ -409,7 +408,7 @@ static void handle_pairing_rx_isr(const uint8_t *rx, uint8_t len) {
   }
 }
 
-static void esb_event_handler(const struct esb_evt *event) {
+static void unifying_esb_rx_cb(const struct esb_evt *event) {
   if (event->evt_id != ESB_EVENT_RX_RECEIVED) {
     return;
   }
@@ -495,7 +494,7 @@ static void mpsl_request_earliest_timeslot(void) {
 
 static void start_esb_for_current_mode(void) {
   uint8_t ch = pairing_mode ? pair_ctx.cur_ch : active_rf_channel;
-  unifying_esb_init_prx(esb_event_handler);
+  unifying_esb_init_prx(unifying_esb_rx_cb);
 
   if (pairing_mode) {
     const uint8_t *p1_ack = (pair_ctx.stage == 2) ? pair_ctx.stage1_ack : NULL;
@@ -545,7 +544,7 @@ static mpsl_timeslot_signal_return_param_t *mpsl_timeslot_cb(
       next_slot_req.params.normal.distance_us = TIMESLOT_DISTANCE_US;
       next_slot_req.params.normal.length_us = TIMESLOT_LENGTH_US;
       ret_param.params.request.p_next = &next_slot_req;
-      ret_param.callback_action = MPSL_TIMESLOT_SIGNAL_ACTION_REQUEST_AND_END;
+      ret_param.callback_action = MPSL_TIMESLOT_SIGNAL_ACTION_REQUEST;
       break;
 
     case MPSL_TIMESLOT_SIGNAL_SESSION_IDLE:
@@ -1134,7 +1133,7 @@ static inline void unifying_esb_queue_ack(uint8_t pipe, const uint8_t *data, uin
   (void)esb_write_payload(&tx_ack);
 }
 
-static inline void unifying_esb_init_prx(esb_event_handler_t handler) {
+static inline void unifying_esb_init_prx(esb_event_handler handler) {
   struct esb_config cfg = ESB_DEFAULT_CONFIG;
   cfg.protocol = ESB_PROTOCOL_ESB_DPL;
   cfg.bitrate = ESB_BITRATE_2MBPS;
@@ -1210,20 +1209,24 @@ void unifying_bt_hids_notify(struct bt_conn *conn, uint8_t report_id,
 # Target: promicro_nrf52840/nrf52840/uf2 (Zero External Modules: Native ESB + BLE 5.0 MPSL)
 # Build : west build -p always -b promicro_nrf52840/nrf52840/uf2 --no-sysbuild
 
-# Bluetooth Low Energy 5.0 Composite HID Peripheral
+# Bluetooth Low Energy 5.0 Composite HID Peripheral (SoftDevice Controller)
 CONFIG_BT=y
 CONFIG_BT_PERIPHERAL=y
+CONFIG_BT_LL_SOFTDEVICE=y
 CONFIG_BT_SMP=y
 CONFIG_BT_BONDABLE=y
 CONFIG_BT_SETTINGS=y
 CONFIG_BT_DEVICE_NAME="${config.bleDeviceName}"
 CONFIG_BT_DEVICE_APPEARANCE=961
+CONFIG_BT_CONN_CTX=y
+CONFIG_BT_CONN_CTX_MEM_BUF_ALIGN=4
 CONFIG_BT_HIDS=y
 CONFIG_BT_HIDS_MAX_CLIENT_COUNT=1
 CONFIG_BT_HIDS_INPUT_REP_MAX=3
 CONFIG_BT_HIDS_OUTPUT_REP_MAX=0
 CONFIG_BT_HIDS_FEATURE_REP_MAX=0
 CONFIG_BT_HIDS_ATTR_MAX=50
+CONFIG_BT_HIDS_DEFAULT_PERM_RW_ENCRYPT=y
 CONFIG_BT_GATT_CHRC_POOL_SIZE=16
 CONFIG_BT_DIS=y
 CONFIG_BT_DIS_PNP=y
