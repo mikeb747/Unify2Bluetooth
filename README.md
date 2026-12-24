@@ -338,7 +338,7 @@ The ESP32-S3-Zero has two tactile buttons (**`B`** = BOOT / `GPIO 0`, **`R`** = 
 ### SuperMini nRF52840 (nRF Connect SDK / Zephyr)
 1. Open [`firmware/supermini_nrf52840/`](./firmware/supermini_nrf52840/) in VS Code with the **nRF Connect SDK** extension and build with `west build -b promicro_nrf52840`.
 2. Connect your SuperMini nRF52840 via USB-C, double-tap `RST` to `GND` to mount the `NICENANO` drive, and drag `build/zephyr/zephyr.uf2` onto it.
-3. On first boot `LED0` fast-blinks in auto-pair mode—switch your Logitech keyboard **OFF → ON** nearby, then pair **`Logitech K400+ Bridge`** in your Bluetooth device settings.
+3. On first boot `LED0` fast-blinks in auto-pair mode—switch your Logitech keyboard **OFF → ON** nearby, then pair **`Logitech K400+ Bridge`** in your Bluetooth device settings. Hold **`P0.17` to `GND` for 2 seconds** anytime to re-enter pairing mode.
 
 ---
 

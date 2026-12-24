@@ -333,7 +333,10 @@ export const FirmwareExporter: React.FC<FirmwareExporterProps> = ({ config }) =>
                     With <code className="font-mono text-slate-200">LED0</code> fast-blinking in
                     auto-pair mode, switch your Logitech keyboard{' '}
                     <strong className="text-slate-200">OFF → ON</strong> nearby to store its AES-128
-                    key permanently.
+                    key permanently. Hold{' '}
+                    <code className="font-mono text-slate-200">{config.nrf52PairTriggerPin}</code>{' '}
+                    to <code className="font-mono text-slate-200">GND</code> for 2s anytime to
+                    re-pair.
                   </li>
                   <li>
                     Open Bluetooth settings on your tablet, phone, or computer and pair{' '}
