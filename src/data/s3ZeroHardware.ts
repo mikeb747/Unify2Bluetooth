@@ -53,6 +53,11 @@ export interface BridgeConfig {
   rgbBrightness: number;
   enableDeepSleepIdle: boolean;
   idleTimeoutMinutes: number;
+  // Optional USB-C HID Mouse Jiggler (ESP32-S3-Zero + NRF24L01 model only)
+  enableUsbMouseJiggler: boolean;
+  usbJigglerIntervalSec: number;
+  usbJigglerDeltaX: number;
+  usbJigglerDeltaY: number;
 }
 
 export const DEFAULT_BRIDGE_CONFIG: BridgeConfig = {
@@ -78,6 +83,10 @@ export const DEFAULT_BRIDGE_CONFIG: BridgeConfig = {
   rgbBrightness: 24,
   enableDeepSleepIdle: false,
   idleTimeoutMinutes: 15,
+  enableUsbMouseJiggler: true,
+  usbJigglerIntervalSec: 120,
+  usbJigglerDeltaX: -2,
+  usbJigglerDeltaY: -1,
 };
 
 export const NRF52840_SUPERMINI_PINS: Nrf52Pad[] = [

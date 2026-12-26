@@ -1,6 +1,6 @@
 import React from 'react';
 import { BridgeConfig } from '../data/s3ZeroHardware';
-import { BatteryCharging, Bluetooth, Radio, Sliders, Sun } from 'lucide-react';
+import { BatteryCharging, Bluetooth, MousePointerClick, Radio, Sliders, Sun } from 'lucide-react';
 
 interface K400HidLabProps {
   config: BridgeConfig;
@@ -200,6 +200,153 @@ export const K400HidLab: React.FC<K400HidLabProps> = ({
                   : '+3 dBm or 0 dBm delivers a reliable ~10 m Bluetooth link while keeping power draw low.'}
               </p>
             </div>
+
+            {/* USB HID Mouse Jiggler (ESP32-S3-Zero + NRF24L01 model only) */}
+            {config.topology === 'nrf24_rf_emulator' && (
+              <div className="p-3.5 bg-slate-950 border border-slate-800 rounded-lg space-y-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-100 flex flex-wrap items-center gap-2">
+                      <MousePointerClick className="w-3.5 h-3.5 text-cyan-400" />
+                      <span>USB Mouse Jiggler (PC Keep-Awake)</span>
+                      <span className="font-mono text-[11px] text-cyan-400">
+                        {config.enableUsbMouseJiggler
+                          ? `ON · ${Math.abs(config.usbJigglerDeltaX)}px ${
+                              config.usbJigglerDeltaX <= 0 ? 'left' : 'right'
+                            }, ${Math.abs(config.usbJigglerDeltaY)}px ${
+                              config.usbJigglerDeltaY <= 0 ? 'up' : 'down'
+                            } / ${
+                              config.usbJigglerIntervalSec < 60
+                                ? `${config.usbJigglerIntervalSec}s`
+                                : `${config.usbJigglerIntervalSec / 60}m`
+                            }`
+                          : 'OFF'}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-400 mt-1 leading-relaxed">
+                      Enumerates the onboard USB-C port as a USB HID mouse alongside the BLE bridge
+                      and nudges the PC cursor independently of Bluetooth state. Requires{' '}
+                      <code className="font-mono text-slate-200">
+                        Tools → USB Mode → USB-OTG (TinyUSB)
+                      </code>
+                      .
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={config.enableUsbMouseJiggler}
+                    aria-label="Toggle USB Mouse Jiggler"
+                    onClick={() =>
+                      onChangeConfig((prev) => ({
+                        ...prev,
+                        enableUsbMouseJiggler: !prev.enableUsbMouseJiggler,
+                      }))
+                    }
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors ${
+                      config.enableUsbMouseJiggler
+                        ? 'bg-cyan-500 border-cyan-400'
+                        : 'bg-slate-800 border-slate-700'
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                        config.enableUsbMouseJiggler ? 'translate-x-5' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {config.enableUsbMouseJiggler && (
+                  <div className="pt-2.5 border-t border-slate-800/80 space-y-2.5">
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-slate-300 font-medium">Jiggle Interval</span>
+                        <span className="font-mono font-semibold text-cyan-400 tabular-nums">
+                          {config.usbJigglerIntervalSec < 60
+                            ? `${config.usbJigglerIntervalSec}s`
+                            : `${config.usbJigglerIntervalSec / 60}m`}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-5 gap-1.5">
+                        {([30, 60, 120, 300, 600] as const).map((sec) => (
+                          <button
+                            key={sec}
+                            type="button"
+                            onClick={() =>
+                              onChangeConfig((prev) => ({
+                                ...prev,
+                                usbJigglerIntervalSec: sec,
+                              }))
+                            }
+                            className={`py-1.5 text-xs font-mono rounded border transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                              config.usbJigglerIntervalSec === sec
+                                ? 'bg-cyan-500 text-slate-950 border-cyan-400 font-bold'
+                                : 'bg-slate-900 text-slate-300 border-slate-800 hover:border-slate-700'
+                            }`}
+                          >
+                            {sec < 60 ? `${sec}s` : `${sec / 60}m`}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div className="space-y-1">
+                        <label
+                          htmlFor="usb-jiggler-dx"
+                          className="block text-[11px] font-medium text-slate-300"
+                        >
+                          Horizontal X (px, − = left)
+                        </label>
+                        <input
+                          id="usb-jiggler-dx"
+                          type="number"
+                          min={-50}
+                          max={50}
+                          value={config.usbJigglerDeltaX}
+                          onChange={(e) => {
+                            const val = Number(e.target.value);
+                            if (Number.isFinite(val)) {
+                              onChangeConfig((prev) => ({
+                                ...prev,
+                                usbJigglerDeltaX: Math.max(-50, Math.min(50, Math.round(val))),
+                              }));
+                            }
+                          }}
+                          className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-900 border border-slate-700 rounded-md text-slate-100 focus:outline-none focus:border-cyan-400 tabular-nums"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label
+                          htmlFor="usb-jiggler-dy"
+                          className="block text-[11px] font-medium text-slate-300"
+                        >
+                          Vertical Y (px, − = up)
+                        </label>
+                        <input
+                          id="usb-jiggler-dy"
+                          type="number"
+                          min={-50}
+                          max={50}
+                          value={config.usbJigglerDeltaY}
+                          onChange={(e) => {
+                            const val = Number(e.target.value);
+                            if (Number.isFinite(val)) {
+                              onChangeConfig((prev) => ({
+                                ...prev,
+                                usbJigglerDeltaY: Math.max(-50, Math.min(50, Math.round(val))),
+                              }));
+                            }
+                          }}
+                          className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-900 border border-slate-700 rounded-md text-slate-100 focus:outline-none focus:border-cyan-400 tabular-nums"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 

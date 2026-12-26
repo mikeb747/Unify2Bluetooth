@@ -137,10 +137,16 @@ export const FirmwareExporter: React.FC<FirmwareExporterProps> = ({ config }) =>
         },
         {
           setting: 'USB Mode',
-          value: config.topology === 'usbc_native_otg' ? 'USB-OTG (TinyUSB)' : 'Hardware CDC and JTAG',
+          value:
+            config.topology === 'usbc_native_otg' ||
+            (config.topology === 'nrf24_rf_emulator' && config.enableUsbMouseJiggler)
+              ? 'USB-OTG (TinyUSB)'
+              : 'Hardware CDC and JTAG',
           note:
             config.topology === 'usbc_native_otg'
               ? 'Switches internal GPIO 19/20 on USB-C to native USB Host'
+              : config.topology === 'nrf24_rf_emulator' && config.enableUsbMouseJiggler
+              ? 'Required for composite USB HID Mouse Jiggler + Serial Monitor on USB-C'
               : 'Leaves USB-C port dedicated to 5V power and Arduino flashing',
         },
       ];
@@ -189,6 +195,20 @@ export const FirmwareExporter: React.FC<FirmwareExporterProps> = ({ config }) =>
               <code className="font-mono text-slate-200">
                 {config.bleOnlyWhenDeviceActive ? 'ON' : 'OFF'}
               </code>
+              {config.topology === 'nrf24_rf_emulator' && (
+                <>
+                  , USB Jiggler{' '}
+                  <code className="font-mono text-slate-200">
+                    {config.enableUsbMouseJiggler
+                      ? `ON (${config.usbJigglerDeltaX},${config.usbJigglerDeltaY}px / ${
+                          config.usbJigglerIntervalSec < 60
+                            ? `${config.usbJigglerIntervalSec}s`
+                            : `${config.usbJigglerIntervalSec / 60}m`
+                        })`
+                      : 'OFF'}
+                  </code>
+                </>
+              )}
               .
             </>
           )}

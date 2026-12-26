@@ -2877,7 +2877,15 @@ static inline bool decryptUnifyingKeyboardFrame(
  *  1. Hold the onboard 'B' (BOOT / GPIO 0) button for 2 seconds -> RGB LED turns MAGENTA.
  *  2. Turn your Logitech Unifying keyboard power switch OFF, wait 2 seconds, then turn it ON.
  *  3. S3-Zero completes the 4-stage Unifying handshake, saves the AES-128 key to NVS Flash,
- *     and wakes BLE. Pair "${config.bleDeviceName}" in your device's Bluetooth settings!
+ *     and wakes BLE. Pair "${config.bleDeviceName}" in your device's Bluetooth settings!${
+   config.enableUsbMouseJiggler
+     ? `
+ *
+ * USB HID MOUSE JIGGLER (PC KEEP-AWAKE):
+ *  - Moves connected PC mouse (${config.usbJigglerDeltaX} px X, ${config.usbJigglerDeltaY} px Y) every ${config.usbJigglerIntervalSec}s via native USB-C.
+ *  - REQUIRES Arduino IDE: Tools -> USB Mode -> USB-OTG (TinyUSB) + USB CDC On Boot -> Enabled.`
+     : ''
+ }
  */
 
 #include <Arduino.h>
@@ -2897,6 +2905,19 @@ static inline bool decryptUnifyingKeyboardFrame(
 #include "esp_bt.h"
 #include "ble_composite_hid.h"
 #include "unifying_rf_protocol.h"
+
+#define ENABLE_USB_MOUSE_JIGGLER ${config.enableUsbMouseJiggler ? '1' : '0'}
+#define USB_JIGGLER_INTERVAL_MS  ${Math.max(5, config.usbJigglerIntervalSec) * 1000}UL
+#define USB_JIGGLER_DX           ((int8_t)(${Math.max(-127, Math.min(127, Math.round(config.usbJigglerDeltaX)))}))  // Negative = left
+#define USB_JIGGLER_DY           ((int8_t)(${Math.max(-127, Math.min(127, Math.round(config.usbJigglerDeltaY)))}))  // Negative = up
+
+#if ENABLE_USB_MOUSE_JIGGLER
+#if defined(ARDUINO_USB_MODE) && ARDUINO_USB_MODE == 1
+#error "USB Mouse Jiggler requires Tools -> USB Mode -> USB-OTG (TinyUSB) (ARDUINO_USB_MODE=0)."
+#endif
+#include "USB.h"
+#include "USBHIDMouse.h"
+#endif
 
 // =============================================================================
 // 1. PIN DEFINITIONS & TUNING CONFIGURATION
@@ -2948,6 +2969,10 @@ static volatile bool bleWakeRequested      = false;
 static volatile bool pairingModeReq        = false;
 static volatile bool nrfRadioReady         = false;
 static UnifyingPairedDevice pairedDev      = {};
+#if ENABLE_USB_MOUSE_JIGGLER
+static USBHIDMouse usbMouse;
+static unsigned long lastMouseJiggleMs     = 0;
+#endif
 
 static inline void setStatusLed(uint8_t r, uint8_t g, uint8_t b) {
 #if ENABLE_RGB_DIAGNOSTICS
@@ -3651,6 +3676,12 @@ void nrf24ReceiverTaskCore1(void* pvParameters) {
 }
 
 void setup() {
+#if ENABLE_USB_MOUSE_JIGGLER
+  // Register USB HID Mouse descriptor before TinyUSB enumerates composite CDC + HID
+  usbMouse.begin();
+  USB.begin();
+  lastMouseJiggleMs = millis();
+#endif
   Serial.begin(115200);
   pinMode(ONBOARD_BOOT_BTN_GPIO, INPUT_PULLUP);
   setStatusLed(RGB_MAX_BRIGHTNESS, 14, 0); // Amber = Booting
@@ -3658,6 +3689,10 @@ void setup() {
   Serial.println("[BOOT] ESP32-S3-Zero + NRF24L01+ Unifying Bridge starting...");
   Serial.printf("[PINS] CE:%d CSN:%d SCK:%d MOSI:%d MISO:%d IRQ:%d\\n",
                 NRF_CE_GPIO, NRF_CSN_GPIO, NRF_SCK_GPIO, NRF_MOSI_GPIO, NRF_MISO_GPIO, NRF_IRQ_GPIO);
+#if ENABLE_USB_MOUSE_JIGGLER
+  Serial.printf("[USB-HID] Mouse Jiggler ON: dx=%d dy=%d every %lu ms\\n",
+                USB_JIGGLER_DX, USB_JIGGLER_DY, USB_JIGGLER_INTERVAL_MS);
+#endif
 
   hidPacketQueue = xQueueCreate(32, sizeof(HidBridgePacket));
   nrfIrqSem      = xSemaphoreCreateBinary();
@@ -3721,6 +3756,15 @@ void loop() {
   }
 #endif
 
+#if ENABLE_USB_MOUSE_JIGGLER
+  // Independent PC keep-awake jiggle over native USB-C (works regardless of BLE state)
+  if (millis() - lastMouseJiggleMs >= USB_JIGGLER_INTERVAL_MS) {
+    lastMouseJiggleMs = millis();
+    usbMouse.move(USB_JIGGLER_DX, USB_JIGGLER_DY);
+    Serial.printf("[USB-HID] Mouse jiggled (%d, %d)\\n", USB_JIGGLER_DX, USB_JIGGLER_DY);
+  }
+#endif
+
   HidBridgePacket pkt;
   if (xQueueReceive(hidPacketQueue, &pkt, pdMS_TO_TICKS(5)) == pdTRUE) {
     if (bleConnected) {
@@ -3757,7 +3801,7 @@ board_build.arduino.memory_type = qio_qspi
 board_build.f_cpu = 240000000L
 
 build_flags =
-  -DARDUINO_USB_MODE=1
+  -DARDUINO_USB_MODE=${config.enableUsbMouseJiggler ? '0' : '1'}
   -DARDUINO_USB_CDC_ON_BOOT=1
   -DBOARD_HAS_PSRAM
   -DCORE_DEBUG_LEVEL=0
